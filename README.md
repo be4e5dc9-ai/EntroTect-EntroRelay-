@@ -10,7 +10,7 @@ EntroTect 是基于 Tauri 2 的 Windows 桌面应用。每条对话可以独立�
 
 [下载 Beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.0-beta.1) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
-![EntroTect 工作区与文件预览，使用演示项目](docs/images/workspace.png)
+![EntroTect 0.9.0 Beta 1 的演示工作区，展示对话活动和文件预览](docs/images/workspace-0.9.0-beta.1.png)
 
 ## 在同一段工作中选择合适的执行器
 

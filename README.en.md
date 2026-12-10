@@ -10,7 +10,7 @@ EntroTect is a Tauri 2 desktop app that lets you choose the Harness and model in
 
 [Download the beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.0-beta.1) · [Changelog](CHANGELOG.en.md) · [Report an issue](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
-![EntroTect workspace and file preview in a demo project](docs/images/workspace.png)
+![EntroTect 0.9.0 Beta 1 demo workspace with chat activity and file preview](docs/images/workspace-0.9.0-beta.1.en.png)
 
 ## What you can do
 
