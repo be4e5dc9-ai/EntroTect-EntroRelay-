@@ -18,7 +18,7 @@
 }
 :root[data-theme-switching] { --motion-scale: 0; }
 
-:where(button, .control-select, .composer, .search, .project-group-header, .tool-message, .tool-message summary, .slash-menu [role=option]) {
+:where(button, .control-select, .composer, .search, .project-group-header, .activity-group > summary, .tool-message > summary, .slash-menu [role=option]) {
   transition: background-color var(--motion-control) ease-out, border-color var(--motion-control) ease-out;
 }
 .send-button, .rail-button, .icon-button {
@@ -53,11 +53,12 @@
   animation: reveal-in var(--motion-popover) var(--motion-ease);
 }
 
-.tool-message summary > svg:last-child, .project-group-toggle > svg, .file-row[aria-expanded] > svg:first-child,
-.reasoning-fill, .preference-switch > span {
+.activity-chevron, .project-group-toggle > svg, .file-row[aria-expanded] > svg:first-child,
+.preference-switch > span {
   transition: transform var(--motion-popover) var(--motion-ease);
 }
 .project-group-toggle[aria-expanded=true] > svg, .file-row[aria-expanded=true] > svg:first-child { transform: rotate(90deg); }
+.reasoning-fill { transition: inline-size var(--motion-popover) var(--motion-ease); }
 .reasoning-track[data-dragging=true] .reasoning-fill { transition-duration: 0s; }
 .reasoning-dots i { transition: background-color var(--motion-control) ease-out; }
 .context-ring circle:last-child { transition: stroke-dasharray var(--motion-panel) var(--motion-ease), opacity var(--motion-control) ease-out; }

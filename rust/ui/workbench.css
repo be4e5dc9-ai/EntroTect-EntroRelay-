@@ -1,0 +1,239 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--surface);
+}
+
+button,textarea,input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+  padding: 6px 10px;
+}
+
+button:focus-visible,textarea:focus-visible,input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+button:hover {
+  background: var(--hover);
+}
+
+button.active,.line.selected {
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: minmax(180px,21%) minmax(260px,1fr) minmax(280px,32%);
+  height: 100dvh;
+}
+
+.rail,.reader,.inspector {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.rail {
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--line);
+}
+
+.inspector {
+  border-left: 1px solid var(--line);
+}
+
+header {
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  min-height: 57px;
+}
+
+h1,h2,h3,p {
+  margin: 0;
+}
+
+h1,h2,h3 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.scroll {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.tree,.directory {
+  padding: 8px;
+}
+
+.tree button,.directory button {
+  display: block;
+  width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.tree .project {
+  font-weight: 600;
+  margin-top: 6px;
+}
+
+.tree .chat {
+  padding-inline-start: 26px;
+}
+
+.subtle,.empty {
+  color: var(--muted);
+  font-size: .9rem;
+}
+
+.empty {
+  padding: 20px;
+}
+
+.transcript {
+  padding: 20px clamp(16px,4vw,56px);
+}
+
+.message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0 0 20px;
+}
+
+.message.user {
+  background: var(--accent-wash);
+  border-radius: 14px;
+  padding: 10px 14px;
+  margin-left: auto;
+  width: fit-content;
+}
+
+.message small {
+  display: block;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.composer {
+  margin: 12px 18px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  overflow: hidden;
+  padding: 9px;
+}
+
+.composer textarea,.note-editor textarea {
+  display: block;
+  resize: vertical;
+  background: var(--surface);
+  border: none;
+  width: 100%;
+  padding: 6px;
+  min-height: 72px;
+}
+
+.composer footer,.note-editor footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  padding: 3px 5px;
+  font-size: .86rem;
+}
+
+.note {
+  width: 100%;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+
+.close-note {
+  float: right;
+}
+
+.crumb {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.line {
+  font: 12px/1.65 Consolas,monospace;
+  display: flex;
+  white-space: pre;
+  min-width: 100%;
+  width: max-content;
+  gap: 12px;
+  padding: 0 10px;
+  border-radius: 0;
+}
+
+.line .num {
+  user-select: none;
+  text-align: right;
+  width: 4ch;
+  color: var(--muted);
+}
+
+.note-editor {
+  border-top: 1px solid var(--line);
+  padding: 8px;
+}
+
+.problem {
+  padding: 8px 14px;
+  background: var(--error-bg);
+  color: var(--error);
+  overflow-wrap: anywhere;
+}
+
+.image {
+  max-width: 100%;
+  height: auto;
+}
+
+.title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hint {
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: .85rem;
+}

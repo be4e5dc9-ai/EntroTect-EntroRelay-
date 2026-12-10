@@ -1,5 +1,5 @@
 export type FileReference = { path: string; line?: number; endLine?: number };
-export type PreviewLink = { kind: 'file'; reference: FileReference } | { kind: 'web'; url: string };
+export type PreviewLink = ({ kind: 'file'; reference: FileReference } | { kind: 'web'; url: string }) & {anchor?:import('./workbench').Anchor};
 
 const loopbackAddress = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::|[/?#]|$)/i;
 const loopbackWithPort = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]):\d+(?:[/?#]|$)/i;

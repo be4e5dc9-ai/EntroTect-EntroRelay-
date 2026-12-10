@@ -4,7 +4,7 @@
 - Tauri 2 release build succeeded with WebView2 156.0.4314.58.
 - Rust unit test: Windows DPAPI protect/unprotect round trip.
 - Native integration: file write, read, PowerShell execution, in-flight tool pause and two-way context restoration.
-- Real Tauri UI integration: selected GLM automatically switches to ZCode; manual ZCode retains the DeepSeek model ID in the actual model request; returning to automatic routing restores DeepSeek Harness.
+- Real Tauri UI integration covers independent model and Harness selection, switching before the next turn, and ZCode sending the explicitly selected DeepSeek model ID to a compatible provider.
 - Desktop integration: immutable workspace, encrypted key storage, no keys in context, temporary provider cleanup, pause in both harnesses, startup cancellation, app restart and native continuation.
 - Packaged Tauri EXE: both desktop tests passed using the bundled runtimes. Main EXE is 8,748,544 bytes; complete ZIP is approximately 297 MiB. EXE and backend match build outputs, ZIP CRC passes, and SHA-256 is recorded in release/SHA256SUMS-0.2.0.txt.
 - Light interface and connection dialog screenshots visually inspected; native and API credential controls verified in the real Tauri WebView.

@@ -1,6 +1,6 @@
 # Third-party notices
 
-EntroTect uses Tauri 2 (MIT OR Apache-2.0), React, Vite and their dependencies
+EntroTect uses Tauri 2, Leptos, wasm-bindgen and their dependencies
 under their respective licenses. Windows displays the UI through Microsoft
 WebView2; Electron and Chromium are not bundled by this application.
 

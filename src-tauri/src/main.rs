@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use std::{collections::HashMap, io::{BufRead,BufReader,Write}, path::PathBuf, process::{Child,ChildStdin,Command,Stdio}, sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}}};
+use std::{path::PathBuf, process::Command, sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use std::os::windows::process::CommandExt;
 use tauri::{Emitter,Manager};
 use serde_json::{Value,json};
-use tokio::sync::oneshot;
+
 use base64::{Engine,engine::general_purpose::STANDARD};
 mod app_update;
 mod browser_preview;
+mod engine;
+mod runtime_host;
 use app_update::AppUpdater;
 
 #[repr(C)] struct Blob { len:u32, data:*mut u8 }
@@ -26,42 +28,34 @@ fn crypt(method:&str,value:&str)->Result<String,String>{
  let result=std::slice::from_raw_parts(out.data,out.len as usize).to_vec();LocalFree(out.data.cast());
  if method=="protect"{Ok(STANDARD.encode(result))}else{String::from_utf8(result).map_err(|e|e.to_string())}}
 }
-type Pending=Arc<Mutex<HashMap<u64,oneshot::Sender<Result<Value,String>>>>>;
-struct Backend{root:PathBuf,stdin:Arc<Mutex<ChildStdin>>,child:Mutex<Child>,pending:Pending,next:AtomicU64,closing:AtomicBool}
+struct Backend {
+    root: PathBuf,
+    engine: Arc<engine::Engine>,
+    closing: AtomicBool,
+}
 impl Backend {
- fn start(app:&tauri::AppHandle)->Result<Self,Box<dyn std::error::Error>>{
-  let exe=std::env::current_exe()?;let parent=exe.parent().unwrap();
-  let project=PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned();
-  let runtime=std::env::var_os("ENTROTECT_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(||if parent.join("runtimes").exists(){parent.join("runtimes")}else{project.join(".runtime")});
-  let worker=if parent.join("backend/worker.cjs").exists(){parent.join("backend/worker.cjs")}else{project.join("dist-backend/worker.cjs")};
-  let root=std::env::var_os("ENTROTECT_DATA_DIR").map(PathBuf::from).unwrap_or_else(||PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("EntroTectNative"));std::fs::create_dir_all(&root)?;
-  let mut child=Command::new(runtime.join("node/node.exe")).arg(worker).env("ENTROTECT_RUNTIME_DIR",&runtime).env("ENTROTECT_DATA_DIR",&root).env_remove("ELECTRON_RUN_AS_NODE").creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?;
-  let stdin=Arc::new(Mutex::new(child.stdin.take().unwrap()));let output=child.stdout.take().unwrap();let pending:Pending=Arc::new(Mutex::new(HashMap::new()));
-  let writer=stdin.clone();let waiters=pending.clone();let handle=app.clone();
-  std::thread::spawn(move||{
-   for line in BufReader::new(output).lines(){let Ok(line)=line else{break};let Ok(frame)=serde_json::from_str::<Value>(&line)else{continue};
-    if let Some(event)=frame.get("event"){let _=handle.emit("entrotect:event",event);}
-    else if let Some(req)=frame.get("hostRequest"){
-     let result=crypt(req["method"].as_str().unwrap_or(""),req["value"].as_str().unwrap_or(""));
-     let reply=match result{Ok(value)=>json!({"hostReply":{"id":req["id"],"result":value}}),Err(error)=>json!({"hostReply":{"id":req["id"],"error":error}})};
-     let _=writeln!(writer.lock().unwrap(),"{}",reply);
-    }else if let Some(id)=frame["id"].as_u64(){if let Some(sender)=waiters.lock().unwrap().remove(&id){let result=if let Some(error)=frame["error"].as_str(){Err(error.to_owned())}else{Ok(frame["result"].clone())};let _=sender.send(result);}}
-   }
-   for (_,sender) in waiters.lock().unwrap().drain(){let _=sender.send(Err("本地执行服务已退出，请重新启动应用".into()));}
-   let _=handle.emit("entrotect:event",json!({"type":"diagnostic","conversationId":"","message":"本地执行服务已退出"}));
-  });
-  Ok(Self{root,stdin,child:Mutex::new(child),pending,next:AtomicU64::new(1),closing:AtomicBool::new(false)})
- }
- async fn call(&self,method:&str,params:Value)->Result<Value,String>{
-  let id=self.next.fetch_add(1,Ordering::Relaxed);let(tx,rx)=oneshot::channel();self.pending.lock().unwrap().insert(id,tx);
-  if let Err(e)=writeln!(self.stdin.lock().unwrap(),"{}",json!({"id":id,"method":method,"params":params})){self.pending.lock().unwrap().remove(&id);return Err(e.to_string());}
-  match tokio::time::timeout(std::time::Duration::from_secs(180),rx).await{Ok(Ok(result))=>result,_=>{self.pending.lock().unwrap().remove(&id);Err("本地执行服务响应超时".into())}}
- }
- fn stop_child(&self) {
-  let mut child=self.child.lock().unwrap();
-  let _=child.kill();
-  let _=child.wait();
- }
+    fn start(app: &tauri::AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
+        let exe = std::env::current_exe()?;
+        let bundled = exe.parent().ok_or("应用路径无效")?.join("runtimes");
+        let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.runtime");
+        let runtime = std::env::var_os("ENTROTECT_RUNTIME_DIR").map(PathBuf::from)
+            .unwrap_or_else(|| if bundled.is_dir() { bundled } else { checkout });
+        let root = std::env::var_os("ENTROTECT_DATA_DIR").map(PathBuf::from)
+            .or_else(||std::env::var_os("APPDATA").map(|base|PathBuf::from(base).join("EntroTectNative")))
+            .ok_or("无法读取应用数据目录")?;
+        std::fs::create_dir_all(&root)?;
+        let handle = app.clone();
+        let engine = engine::Engine::open(root.clone(), runtime, Arc::new(move|event| {
+            let _ = handle.emit("entrotect:event", event);
+        }))?;
+        let start = engine.clone();
+        tauri::async_runtime::spawn(async move { start.start(); });
+        Ok(Self { root, engine, closing: AtomicBool::new(false) })
+    }
+    async fn call(&self, method: &str, params: Value) -> Result<Value,String> {
+        self.engine.call(method, params).await.map_err(|error|error.to_string())
+    }
+    fn stop_child(&self) { self.engine.force_close(); }
 }
 fn request_shutdown(app:&tauri::AppHandle){
  if app.state::<Backend>().closing.swap(true,Ordering::AcqRel){return;}
@@ -69,6 +63,8 @@ fn request_shutdown(app:&tauri::AppHandle){
  let app=app.clone();
  tauri::async_runtime::spawn(async move{
   let backend=app.state::<Backend>();
+  let workbench=app.state::<WorkbenchWriter>();
+  let _saved=workbench.0.lock().await;
   let updater=app.state::<AppUpdater>();
   let ready=if let Some(update)=updater.ready(false){
    updater.read_installer(&app,&update).await.ok().map(|bytes|(update,bytes))
@@ -107,8 +103,51 @@ async fn desktop_call(app:tauri::AppHandle,state:tauri::State<'_,Backend>,method
  match method.as_str(){
   "language:system"=>{let chinese=(unsafe { GetUserDefaultUILanguage() } & 0x03ff)==0x04;Ok(json!(if chinese{"zh-CN"}else{"en"}))},
   "window:close"=>{request_shutdown(&app);Ok(Value::Null)},
+  "window:minimize"|"window:toggleMaximize"|"window:isMaximized"|"window:startDragging"=>{
+   let window=app.get_webview_window("main").ok_or("找不到主窗口")?;
+   match method.as_str(){
+    "window:minimize"=>window.minimize(),
+    "window:startDragging"=>window.start_dragging(),
+    "window:toggleMaximize"=>if window.is_maximized().map_err(|e|e.to_string())?{window.unmaximize()}else{window.maximize()},
+    _=>Ok(()),
+   }.map_err(|e|e.to_string())?;
+   Ok(json!(window.is_maximized().map_err(|e|e.to_string())?))
+  },
   "app:updateStatus"=>Ok(app.state::<AppUpdater>().status()),
   _ if state.closing.load(Ordering::Acquire)=>Err("应用正在退出".into()),
+  "bootstrap"=>{
+   let mut result=state.call(&method,p).await?;
+   let path=state.root.join("workbench.json");
+   let board=tauri::async_runtime::spawn_blocking(move||entrotect_core::native::read_json::<entrotect_core::Workbench>(&path)).await.map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+   result["workbench"]=json!(board);
+   Ok(result)
+  },
+  "workbench:save"=>{
+   let writer=app.state::<WorkbenchWriter>();
+   let mut previous=writer.0.lock().await;
+   let order=p["order"].as_u64();
+   let page=p["page"].as_str().unwrap_or("");
+   if let (Some(order),Some((saved_page,saved_order)))=(order,previous.as_ref()) {
+    if saved_page==page && *saved_order>=order{return Ok(Value::Null);}
+   }
+   let path=state.root.join("workbench.json");
+   let board:entrotect_core::Workbench=serde_json::from_value(p["value"].clone()).map_err(|e|e.to_string())?;
+   tauri::async_runtime::spawn_blocking(move||entrotect_core::native::write_json(&path,&board)).await.map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+   *previous=order.map(|n|(page.to_owned(),n));
+   Ok(Value::Null)
+  },
+  "workspace:read-reference"=>{
+   let workspace=PathBuf::from(p["workspace"].as_str().ok_or("无效的项目路径")?);
+   let path=p["reference"]["path"].as_str().ok_or("无效的文件引用")?.to_owned();
+   tauri::async_runtime::spawn_blocking(move||entrotect_core::native::preview_reference(&workspace,&path)).await.map_err(|e|e.to_string())?.map(|v|json!(v)).map_err(|e|e.to_string())
+  },
+  "workspace:files"|"workspace:read"=>{
+   let workspace=PathBuf::from(p["workspace"].as_str().ok_or("无效的项目路径")?);
+   let relative=p["path"].as_str().unwrap_or("").to_owned();
+   tauri::async_runtime::spawn_blocking(move||if method=="workspace:files"{
+    entrotect_core::native::files(&workspace,&relative).map(|list|json!(list))
+   }else{entrotect_core::native::preview(&workspace,&relative).map(|file|json!(file))}).await.map_err(|e|e.to_string())?.map_err(|e|e.to_string())
+  },
   "app:checkUpdate"=>Ok(app.state::<AppUpdater>().check(&app,true).await),
   "app:installUpdate"=>install_app_update(&app,&state).await,
   "settings:save"=>{
@@ -116,7 +155,7 @@ async fn desktop_call(app:tauri::AppHandle,state:tauri::State<'_,Backend>,method
    app.state::<AppUpdater>().set_automatic(&app,saved["autoAppUpdate"].as_bool()!=Some(false));
    Ok(saved)
   },
-  "dialog:directory"|"dialog:executable"|"dialog:database"=>{let directory=method=="dialog:directory";let database=method=="dialog:database";let file=tauri::async_runtime::spawn_blocking(move||if directory{rfd::FileDialog::new().pick_folder()}else if database{rfd::FileDialog::new().add_filter(if english{"ZCode database"}else{"ZCode 数据库"},&["sqlite","sqlite3","db"]).pick_file()}else{rfd::FileDialog::new().add_filter(if english{"Executable"}else{"程序"},&["exe","js","mjs","cjs"]).pick_file()}).await.map_err(|e|e.to_string())?;Ok(file.map(|v|json!(v)).unwrap_or(Value::Null))},
+  "dialog:directory"|"dialog:executable"=>{let directory=method=="dialog:directory";let file=tauri::async_runtime::spawn_blocking(move||if directory{rfd::FileDialog::new().pick_folder()}else{rfd::FileDialog::new().add_filter(if english{"Executable"}else{"程序"},&["exe","js","mjs","cjs"]).pick_file()}).await.map_err(|e|e.to_string())?;Ok(file.map(|v|json!(v)).unwrap_or(Value::Null))},
   "path:open"=>{let path=PathBuf::from(p["path"].as_str().ok_or("无效路径")?);if !path.is_absolute(){return Err("只能打开本地绝对路径".into());}Command::new("explorer.exe").arg(path).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;Ok(Value::Null)},
   "browser:preview"=>browser_preview::dispatch(app,state.root.join("web-preview"),p).await,
   "link:open"=>{
@@ -144,10 +183,10 @@ async fn desktop_call(app:tauri::AppHandle,state:tauri::State<'_,Backend>,method
    child.creation_flags(0x00000010).spawn().map_err(|error| error.to_string())?;
    Ok(Value::Null)
   },
-  "context:export"=>{let source=state.call("context:path",p).await?;let source=source.as_str().ok_or("本轮结束后才会生成上下文")?.to_owned();let dest=tauri::async_runtime::spawn_blocking(move||rfd::FileDialog::new().set_file_name("context.entrotect.json").add_filter(if english{"Unified context"}else{"统一上下文"},&["json"]).save_file()).await.map_err(|e|e.to_string())?;if let Some(dest)=dest{std::fs::copy(source,&dest).map_err(|e|e.to_string())?;Ok(json!(dest))}else{Ok(Value::Null)}},
   _=>state.call(&method,p).await
  }
 }
+struct WorkbenchWriter(tokio::sync::Mutex<Option<(String,u64)>>);
 fn main(){
  let mut context=tauri::generate_context!();
  // Independent data profiles need independent instance locks and WebView stores.
@@ -163,12 +202,12 @@ fn main(){
  let builder=if context.config().plugins.0.contains_key("updater"){
   builder.plugin(tauri_plugin_updater::Builder::new().build())
  }else{builder};
- builder.setup(|app|{let backend=Backend::start(app.handle())?;let updater=AppUpdater::new(app.handle(),&backend.root);app.manage(backend);app.manage(updater);AppUpdater::start(app.handle().clone());Ok(())})
+ builder.manage(WorkbenchWriter(tokio::sync::Mutex::new(None))).setup(|app|{let backend=Backend::start(app.handle())?;let updater=AppUpdater::new(app.handle(),&backend.root);app.manage(backend);app.manage(updater);AppUpdater::start(app.handle().clone());Ok(())})
  .on_page_load(|webview,payload|{if webview.label()=="main"&&matches!(payload.event(),tauri::webview::PageLoadEvent::Started){browser_preview::close_all();}})
  .on_window_event(|window,event|{if let tauri::WindowEvent::CloseRequested{api,..}=event{api.prevent_close();request_shutdown(window.app_handle());}})
  .invoke_handler(tauri::generate_handler![desktop_call])
  .build(context).expect("Tauri 启动失败")
- .run(|app,event|{if let tauri::RunEvent::Exit=event{if let Some(state)=app.try_state::<Backend>(){let _=state.child.lock().unwrap().kill();}}});
+ .run(|app,event|{if let tauri::RunEvent::Exit=event{if let Some(state)=app.try_state::<Backend>(){state.stop_child();}}});
 }
 
 #[cfg(test)] mod tests{#[test] fn windows_credentials_round_trip(){let encrypted=super::crypt("protect","test-not-a-real-key").unwrap();assert_ne!(encrypted,"test-not-a-real-key");assert_eq!(super::crypt("unprotect",&encrypted).unwrap(),"test-not-a-real-key");}}

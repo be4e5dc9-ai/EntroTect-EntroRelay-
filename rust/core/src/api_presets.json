@@ -1,0 +1,177 @@
+[
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "baseUrl": "https://api.deepseek.com/anthropic",
+    "protocol": "messages",
+    "models": [
+      "deepseek-flash",
+      "deepseek-v4-pro"
+    ]
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "baseUrl": "https://api.openai.com/v1",
+    "protocol": "responses",
+    "models": [
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6-luna",
+      "gpt-5.4"
+    ]
+  },
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "baseUrl": "https://api.anthropic.com/v1",
+    "protocol": "messages",
+    "models": [
+      "claude-sonnet-4-6",
+      "claude-opus-4-6"
+    ]
+  },
+  {
+    "id": "zai",
+    "name": "Z.ai",
+    "baseUrl": "https://api.z.ai/api/paas/v4",
+    "protocol": "chat-completions",
+    "models": [
+      "glm-5.3",
+      "glm-5.3-flash"
+    ]
+  },
+  {
+    "id": "zai-coding",
+    "name": "Z.ai Coding Plan",
+    "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+    "protocol": "chat-completions",
+    "models": [
+      "glm-5.3",
+      "glm-5.3-flash"
+    ]
+  },
+  {
+    "id": "bigmodel",
+    "name": "智谱开放平台",
+    "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+    "protocol": "chat-completions",
+    "models": [
+      "glm-5.3",
+      "glm-5.3-flash"
+    ]
+  },
+  {
+    "id": "bigmodel-coding",
+    "name": "智谱 Coding Plan",
+    "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+    "protocol": "chat-completions",
+    "models": [
+      "glm-5.3",
+      "glm-5.3-flash"
+    ]
+  },
+  {
+    "id": "moonshot",
+    "name": "Kimi",
+    "baseUrl": "https://api.moonshot.cn/anthropic",
+    "protocol": "messages",
+    "models": [
+      "kimi-k3.1-pro",
+      "kimi-k3",
+      "kimi-k2.7-code"
+    ]
+  },
+  {
+    "id": "minimax",
+    "name": "MiniMax",
+    "baseUrl": "https://api.minimaxi.com/anthropic",
+    "protocol": "messages",
+    "models": [
+      "MiniMax-M3.1-Flash",
+      "MiniMax-M3",
+      "MiniMax-M2.7"
+    ]
+  },
+  {
+    "id": "xiaomi",
+    "name": "Xiaomi MiMo",
+    "baseUrl": "https://api.xiaomimimo.com/anthropic",
+    "protocol": "messages",
+    "models": [
+      "mimo-v2.6-pro",
+      "mimo-v2.6-flash"
+    ]
+  },
+  {
+    "id": "qwen",
+    "name": "阿里云百炼",
+    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "protocol": "chat-completions",
+    "models": [
+      "qwen3.8-max",
+      "qwen3.7-plus",
+      "qwen3.8-flash"
+    ]
+  },
+  {
+    "id": "xai",
+    "name": "xAI",
+    "baseUrl": "https://api.x.ai/v1",
+    "protocol": "responses",
+    "models": [
+      "grok-4.7",
+      "grok-4.6"
+    ]
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "protocol": "chat-completions",
+    "models": [
+      "deepseek/deepseek-v4-pro",
+      "moonshotai/kimi-k3.1-pro",
+      "z-ai/glm-5.4"
+    ]
+  },
+  {
+    "id": "siliconflow",
+    "name": "硅基流动",
+    "baseUrl": "https://api.siliconflow.cn/v1",
+    "protocol": "chat-completions",
+    "models": [
+      "deepseek-ai/DeepSeek-V4-Flash"
+    ]
+  },
+  {
+    "id": "gemini",
+    "name": "Google Gemini",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "protocol": "chat-completions",
+    "models": [
+      "gemini-4-hydrogen"
+    ]
+  },
+  {
+    "id": "mistral",
+    "name": "Mistral",
+    "baseUrl": "https://api.mistral.ai/v1",
+    "protocol": "chat-completions",
+    "models": [
+      "mistral-small-latest",
+      "mistral-large-latest"
+    ]
+  },
+  {
+    "id": "groq",
+    "name": "Groq",
+    "baseUrl": "https://api.groq.com/openai/v1",
+    "protocol": "chat-completions",
+    "models": [
+      "openai/gpt-oss-120b"
+    ]
+  }
+]

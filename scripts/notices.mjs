@@ -17,7 +17,8 @@ export async function collectNotices(destination){
    for(const candidate of candidates){const pkg=await readFile(path.join(candidate,'package.json'),'utf8').then(JSON.parse).catch(()=>null);if(pkg)await collect(candidate,`npm-${pkg.name}-${pkg.version}`,pkg.license);}
   }
  }
- const lock=await readFile('src-tauri/Cargo.lock','utf8'),registry=path.join(process.env.CARGO_HOME||path.join(os.homedir(),'.cargo'),'registry','src');
+ const lock=(await Promise.all(['src-tauri/Cargo.lock','rust/ui/Cargo.lock'].map(file=>readFile(file,'utf8')))).join('\n');
+ const registry=path.join(process.env.CARGO_HOME||path.join(os.homedir(),'.cargo'),'registry','src');
  const registries=await readdir(registry).catch(()=>[]);
  for(const match of lock.matchAll(/name = "([^"]+)"\r?\nversion = "([^"]+)"/g))for(const source of registries)await collect(path.join(registry,source,`${match[1]}-${match[2]}`),`rust-${match[1]}-${match[2]}`);
  await writeFile(path.join(destination,'INDEX.txt'),index.sort().join('\n')+'\n');console.log(`Included notices from ${index.length} dependencies`);

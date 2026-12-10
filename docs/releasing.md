@@ -1,6 +1,8 @@
 # Windows 发布
 
-发布版本号需要在 package.json、src-tauri/Cargo.toml 和 src-tauri/tauri.conf.json 中保持一致。Beta 使用 0.8.0-beta.1 这样的 SemVer 版本，Git 标签增加 v 前缀。
+发布版本号需要在 package.json、Tauri 配置和各个 Rust crate 的 Cargo.toml、Cargo.lock 中保持一致。Beta 使用 0.9.0-beta.1 这样的 SemVer 版本，Git 标签增加 v 前缀。
+
+本地构建需要安装 Trunk 和 Rust 的 wasm32-unknown-unknown 目标。便携包通过 pnpm desktop:build 生成。设置 ENTROTECT_PACKAGE_LOCAL=1 可以生成带 Rust 后缀的本地 ZIP 和校验文件，便于和已发布的版本一起保留。
 
 ## 签名配置
 

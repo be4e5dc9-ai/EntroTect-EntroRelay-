@@ -6,13 +6,13 @@ import {promisify} from 'node:util';
 import {mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {atomicJson,Store} from '../backend/store';
+import {atomicJson,Store} from './reference/store';
 import {launchTauri} from './tauri-launch';
 
 const execute = promisify(execFile);
-async function sidebarWindow(pid: number) {
+async function sidebarWindow(pid: number, clickFixture=false) {
   const { stdout } = await execute('powershell.exe', [
-    '-NoProfile', '-NonInteractive', '-File', path.resolve('tests/sidebar-window.ps1'), String(pid),
+    '-NoProfile', '-NonInteractive', '-File', path.resolve('tests/sidebar-window.ps1'), String(pid), ...(clickFixture?['-ClickFixture']:[]),
   ], { windowsHide: true, timeout: 5000 });
   return JSON.parse(stdout) as { visible: boolean; onTop: boolean; x: number; y: number; width: number; height: number } | null;
 }
@@ -32,6 +32,15 @@ test('project sidebar browses real files and staged and unstaged Git changes',as
  const desktop=await launchTauri({...process.env,ENTROTECT_DATA_DIR:data});
  try{
   const page=await desktop.firstWindow();
+  const input=page.getByRole('textbox',{name:'任务输入'});
+  await input.fill('已有草稿');
+  await page.getByRole('button',{name:'梳理项目',exact:true}).click();
+  await expect(input).toHaveValue(/^已有草稿\n\n请梳理/);
+  await expect(input).toBeFocused();
+  await page.getByRole('button',{name:'查看工作区改动',exact:true}).click();
+  await expect(page.getByRole('tab',{name:/改动/})).toHaveAttribute('aria-selected','true');
+  await page.getByRole('tab',{name:'文件',exact:true}).click();
+  await page.getByRole('button',{name:'收起项目侧栏',exact:true}).click();
   await page.getByRole('button',{name:'展开项目侧栏',exact:true}).click();
   const panel=page.getByRole('complementary',{name:'项目侧栏'});
   await expect(panel.getByText('工作现场',{exact:true})).toHaveCount(0);
@@ -64,13 +73,19 @@ test('project sidebar browses real files and staged and unstaged Git changes',as
   await page.screenshot({path:'.local/screenshots/project-diff.png'});
   await diff.getByTitle('展开文件预览',{exact:true}).click();
   await expect(page.getByRole('dialog',{name:'更改预览',exact:true})).toBeVisible();
-  await page.keyboard.press('Escape');
+  await page.getByRole('dialog',{name:'更改预览',exact:true}).getByRole('button',{name:'带入对话'}).click();
+  await expect(input).toHaveValue(/^已有草稿[\s\S]*请审阅「src\/index.ts」的 Git 改动。$/);
+  await expect(input).toBeFocused();
   await diff.getByTitle('关闭文件预览',{exact:true}).click();
   await changes.getByTitle('src/new file.ts',{exact:true}).click();
   await expect(diff.locator('.diff-add')).toContainText('+export const added = true;');
   await page.keyboard.press('Escape');
   await writeFile(path.join(workspace,'extra.txt'),'new external file\n');await panel.getByTitle('刷新项目',{exact:true}).click();
   await expect(panel.getByTitle('extra.txt',{exact:true})).toBeVisible();
+  await page.setViewportSize({width:1000,height:700});
+  const route=await page.locator('.composer-route').boundingBox();
+  const actions=await page.locator('.composer-actions').boundingBox();
+  expect(route!.y + route!.height).toBeLessThanOrEqual(actions!.y);
  }finally{await desktop.close();}
 });
 
@@ -91,7 +106,7 @@ test('conversation links open files at their cited lines and browse websites in 
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY', 'Cache-Control': 'no-store' });
-    res.end(`<!DOCTYPE html><title>Preview fixture</title><a href="/second" target="_blank">Second</a>
+    res.end(`<!DOCTYPE html><title>Preview fixture</title><a id="next" style="display:block;padding:24px" href="/second" target="_blank">Second</a>
       <script>fetch('/signal?path='+location.pathname+'&bridge='+Boolean(window.__TAURI_INTERNALS__ || window.ipc))</script>`);
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -108,6 +123,7 @@ test('conversation links open files at their cited lines and browse websites in 
     '`src/example file.ts:44`',
     `[项目外文件](${pathToFileURL(outside).href})`,
     `[打开开发页面](${origin}/first)`,
+    ['```ts', 'const answer = 42;', '```'].join('\n'),
   ].join('\n\n') }]);
   await atomicJson(path.join(data, 'settings.json'), { defaultWorkspace: workspace });
   let desktop: Awaited<ReturnType<typeof launchTauri>> | undefined;
@@ -115,13 +131,36 @@ test('conversation links open files at their cited lines and browse websites in 
     desktop = await launchTauri({ ...process.env, ENTROTECT_DATA_DIR: data });
     const page = await desktop.firstWindow();
     await page.getByRole('region', { name: 'preview project', exact: true }).getByRole('button', { name: '预览链接', exact: true }).click();
+    const code = page.locator('.chat-code');
+    await expect(code.locator('.chat-code-bar span')).toHaveText('ts');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text: string) => { document.body.dataset.copied = text; } },
+    }));
+    await code.getByRole('button', { name: '复制代码' }).click();
+    await expect(code.getByRole('button', { name: '已复制' })).toBeVisible();
+    expect(await page.locator('body').getAttribute('data-copied')).toBe('const answer = 42;\n');
     const panel = page.getByRole('complementary', { name: '项目侧栏' });
     const preview = panel.getByRole('region', { name: '文件预览' });
     await page.getByRole('link', { name: '绝对路径' }).click();
     await expect(preview.locator('.source-selection')).toHaveText('// Line 123');
+    await preview.locator('.source-code').evaluate(code => {
+      const first = code.firstChild!;
+      const range = document.createRange();
+      range.setStart(first, '// Line 1\n'.length);
+      range.setEnd(first, '// Line 1\n// Line 2\n// Line 3\n'.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      code.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+    await preview.getByRole('button', {name:'引用第 2–3 行'}).click();
+    await expect(page.getByRole('textbox', {name:'任务输入'})).toHaveValue('关于「src/example file.ts#L2-L3」，');
+    await page.getByRole('textbox', {name:'任务输入'}).clear();
     await expect.poll(() => preview.locator('.file-viewer-content').evaluate(element => element.scrollTop)).toBeGreaterThan(1000);
     await page.getByRole('link', { name: '相对路径' }).click();
     await expect(preview.locator('.source-selection')).toHaveText('// Line 8 // Line 9 // Line 10');
+    await preview.getByRole('button', {name:'带入对话'}).click();
+    await expect(page.getByRole('textbox', {name:'任务输入'})).toHaveValue('关于「src/example file.ts#L8-L10」，');
     await page.getByRole('link', { name: '本地文件 URI' }).click();
     await expect(preview.locator('.source-selection')).toHaveText('// Line 198');
     await page.getByRole('link', { name: 'src/example file.ts:44' }).click();
@@ -145,6 +184,14 @@ test('conversation links open files at their cited lines and browse websites in 
     });
     await expect.poll(native, { timeout: 10_000 }).toEqual({ ...expected, visible: true, onTop: true });
 
+    await web.getByTitle('批注网页元素').click();
+    await expect.poll(async()=>{await sidebarWindow(desktop!.pid,true);return page.getByRole('textbox',{name:'批注意见'}).isVisible();},{timeout:10000}).toBe(true);
+    const editor=page.getByRole('dialog',{name:'批注',exact:true});
+    await expect(editor.locator('pre')).toHaveText('Second');
+    await editor.getByRole('textbox').fill('Review the link label');
+    await editor.getByRole('button',{name:'保存到草稿'}).click();
+    await expect(page.locator('.note-chips')).toContainText('/first');
+    await expect(input).toHaveValue(`${origin}/first`);
     await input.fill(`127.0.0.1:${address.port}/second`);
     await input.press('Enter');
     await expect.poll(() => scripts.includes('/signal?path=/second&bridge=false')).toBe(true);

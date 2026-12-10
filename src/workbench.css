@@ -1,0 +1,117 @@
+.welcome {
+  align-items: stretch;
+  width: min(var(--content-width), 100%);
+  align-self: center;
+  margin-block: auto;
+  text-align: start;
+  padding: 20px 6px 14px;
+}
+.welcome-sheet { width: 100%; margin-block: auto; }
+.main:has(.welcome) .chat-scroll { flex: 0 1 auto; margin-top: auto; }
+.main:has(.welcome) .composer-area { margin-bottom: auto; }
+.main:has(.welcome) .welcome { width: min(var(--content-width), calc(100% - 24px)); }
+.composer-route select { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-mark {
+  position: relative;
+  isolation: isolate;
+  margin: 0 0 30px 4px;
+  inline-size: 52px;
+  block-size: 52px;
+  border: 1px solid var(--accent-border);
+  background: linear-gradient(155deg, var(--surface), var(--accent-wash));
+  color: var(--accent-ink);
+  border-radius: 15px;
+  box-shadow: 0 3px 8px #00000009;
+}
+.welcome-mark::before {
+  content: '';
+  position: absolute;
+  inset: -4px 4px 3px -5px;
+  z-index: -1;
+  border: 1px solid var(--accent-border);
+  border-radius: inherit;
+  transform: rotate(-10deg);
+  opacity: .5;
+}
+.welcome h1 {
+  margin: 0 0 12px;
+  font-size: clamp(26px, 4.9cqw, 43px);
+  font-weight: 630;
+  letter-spacing: -.045em;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+.welcome-workspace { border-color: transparent; padding: 4px 6px; margin-left: -6px; }
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.welcome-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--muted);
+}
+.welcome-actions button > svg { width: 15px; height: 15px; }
+.welcome-actions button > svg:last-child { width: 12px; color: var(--quiet); }
+.welcome-actions button:hover:enabled, .discuss-file:hover:enabled {
+  background: var(--accent-wash);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+.sidebar .new-chat {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px #00000008;
+  margin: 8px 2px 6px;
+  border-radius: 9px;
+}
+.new-chat kbd { background: transparent; border-color: transparent; }
+.sidebar .project-list-heading { margin-top: 7px; }
+.project-group-header[data-active=true] .project-group-name { font-weight: 600; }
+.project-conversations { border-inline-start: 1px solid var(--line); padding-inline-start: 4px; }
+.project-group-header:not(:hover):not(:focus-within):not([data-active=true]) .project-group-new { color: var(--quiet); opacity: .65; }
+.main-header { border-bottom: 1px solid var(--line); }
+.composer > textarea { padding: 15px 16px 7px; }
+.composer-controls { padding: 0 9px 9px; }
+.message-body { line-height: 1.74; }
+.message-body :is(h1,h2,h3) { line-height: 1.35; letter-spacing: -.02em; }
+.chat-code { margin-block: 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.chat-code-bar, .chat-code-bar span, .chat-code-bar button, .discuss-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-code-bar {
+  justify-content: space-between;
+  padding: 4px 8px 4px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font: 11px/1.4 'Cascadia Code', Consolas, monospace;
+}
+.chat-code-bar button, .discuss-file { min-height: 25px; padding-inline: 7px; border-radius: 6px; font: 12px/1.4 'Segoe UI', system-ui, sans-serif; }
+.chat-code-bar button:hover { background: var(--hover); }
+.message-body .chat-code pre { margin: 0; border: 0; border-radius: 0; }
+.discuss-file { color: var(--accent-ink); font-size: 12px; }
+.discuss-file:disabled { color: var(--quiet); }
+@container (max-width: 610px) {
+  .composer-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .composer-route { justify-self: start; max-width: 100%; }
+  .composer-route .control-select select { max-width: min(175px, 35cqw); }
+  .composer-actions { justify-self: end; }
+}
+@container (max-width: 480px) {
+  .welcome { padding: 16px 4px 12px; }
+  .welcome-actions { gap: 6px; }
+  .welcome-actions button { padding: 6px 8px; }
+  .welcome-actions button > svg:last-child { display: none; }
+  .welcome-mark { margin-bottom: 18px; }
+}

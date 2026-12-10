@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { atomicJson } from '../backend/store';
+import { atomicJson } from './reference/store';
 
 const root=path.resolve('.local',`atomic-store-${Date.now()}`);await mkdir(root,{recursive:true});
 const file=path.join(root,'index.json');await atomicJson(file,{before:true});

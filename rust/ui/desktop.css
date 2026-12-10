@@ -1,0 +1,21 @@
+.rust-desktop [hidden] { display: none !important; }
+.rust-desktop .activity-chevron { display: inline-flex; }
+.rust-desktop .chat-code button { white-space: nowrap; }
+.rust-desktop .message-body img { max-width: 100%; }
+.rust-desktop .usage-settings-link { margin: 0 4px 4px; }
+.rust-desktop .app-update-reminder .update-reminder-copy { min-width: 0; }
+.rust-desktop .file-search { display: flex; gap: 5px; align-items: center; margin: 0 8px; color: var(--quiet); }
+.rust-desktop .file-search input { margin-inline: 0; flex: 1; min-width: 0; }
+.rust-desktop .file-results button { justify-content: flex-start; }
+.rust-desktop .file-results button span { min-width: 0; display: grid; gap: 2px; }
+.rust-desktop .review-next { z-index: 1; }
+.rust-desktop .settings-fields h2 .engine-icon { margin-inline-end: 8px; }
+.rust-desktop .activity-chart { display: flex; gap: 4px; align-items: end; height: 86px; padding-top: 7px; }
+.rust-desktop .token-bar-column { flex: 1 1 0; height: 100%; min-width: 4px; display: flex; align-items: end; }
+.rust-desktop .token-bar { display: flex; width: 100%; min-height: 1px; flex-direction: column-reverse; overflow: hidden; border-radius: 3px; background: var(--line); }
+.rust-desktop .token-bar > span { background: var(--accent-fill); }
+.rust-desktop .token-bar > [data-harness="zcode"] { background: #62a295; }
+.rust-desktop .token-bar > [data-harness="kimi"] { background: #9681cb; }
+.rust-desktop .token-bar > [data-harness="opencode"] { background: #d49361; }
+.rust-desktop .token-bar > [data-harness="codex"] { background: #5b85bb; }
+.rust-desktop .update-notes { min-height: 0; max-height: 45vh; overflow: auto; }

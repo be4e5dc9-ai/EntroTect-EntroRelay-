@@ -1,5 +1,6 @@
 node_modules/
 dist/
+preview-dist/
 target/
 .research/
 .runtime/

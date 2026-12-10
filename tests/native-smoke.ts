@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, writeFile, readFile, copyFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { Controller } from '../backend/controller';
-import { Store, atomicJson } from '../backend/store';
-import { RpcProcess } from '../backend/rpc';
+import { Controller } from './reference/controller';
+import { Store, atomicJson } from './reference/store';
+import { RpcProcess } from './reference/rpc';
 import type { Settings } from '../shared/types';
 
 // Real vendor harnesses and real codec; only the remote model is substituted.
 const root = path.resolve('.local', `native-smoke-${Date.now()}`);
 const workspace = path.join(root, 'project'); await mkdir(workspace, { recursive: true });
 // A malformed transport frame must still terminate the underlying process.
-const broken = new RpcProcess({ executable: process.execPath, args: ['-e', "console.log('not-json');setInterval(()=>{},1000)"], home: root, provider: '', model: '', authMode: 'native', baseUrl: '' }, workspace, process.env, false);
+const broken = new RpcProcess({ executable: process.execPath, args: ['-e', "console.log('not-json');setInterval(()=>{},1000)"] }, workspace, process.env, false);
 await new Promise<void>(resolve => broken.once('closed', () => resolve()));
 assert.equal(broken.exited, false);await broken.close();assert.equal(broken.exited, true);
 await writeFile(path.join(workspace, 'evidence.txt'), 'fixture-evidence');
@@ -73,6 +73,7 @@ const settings: Settings = {
 };
 const fakeSettings = {
   value: settings,
+  runtimeConfig: (h: 'deepseek' | 'zcode') => settings[h],
   usesBundledLauncher: () => true,
   async environment(h: string, nativeRoot: string) {
     const env: NodeJS.ProcessEnv = { ...process.env, DEEPSEEK_API_KEY: 'local-fixture-only', DEEPSEEK_BASE_URL: origin, DSH_HOME: dshHome, ZCODE_DATA_BASE_DIR: zcodeHome, ZCODE_SESSION_DB_PATH: path.join(nativeRoot, 'zcode', 'db.sqlite'), ZCODE_STORAGE_DIR: path.join(nativeRoot, 'zcode') };

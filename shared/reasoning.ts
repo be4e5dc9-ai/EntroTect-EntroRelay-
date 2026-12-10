@@ -20,8 +20,12 @@ export function modelReasoning(modelId: string, harness: Harness): ModelReasonin
   return { modelId, harness, levels: levels.map(level => ({ id:level, label:level, nativeValue:level==='off' && harness==='zcode'?'disabled':level })), ...(levels.length ? {defaultLevel:levels.includes('high')?'high':'enabled',sourceUrl,verifiedAt:'2026-11-07'} : {}) };
 }
 export function reasoningCatalog(settings: Settings) {
-  const ids = [...new Set([settings.deepseek.model || 'deepseek-flash', settings.zcode.model || 'glm-5.3'])];
+  const ids = [...new Set((['deepseek', 'zcode'] as const).map(harness => defaultModel(settings, harness)))];
   return ids.flatMap(id => (['deepseek','zcode'] as const).map(h => modelReasoning(id,h)));
+}
+export function sharedZcodeReasoning(model: string) {
+  const capability = modelReasoning(model, 'zcode');
+  return capability.levels.find(level => level.id === capability.defaultLevel)?.nativeValue ?? 'disabled';
 }
 export function zcodeReasoningRules(model: string, providerId: string) {
   const declaration=modelReasoning(model,'zcode'); if(!declaration.levels.length)return [];

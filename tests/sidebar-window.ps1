@@ -1,4 +1,4 @@
-param([int]$AppProcessId)
+param([int]$AppProcessId, [switch]$ClickFixture)
 
 Add-Type -TypeDefinition @'
 using System;
@@ -11,6 +11,8 @@ public static class PreviewWindow {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr window,ref Point point);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window,uint msg,IntPtr wParam,IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr parent, Point point, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -37,6 +39,21 @@ while ($true) {
     $center = New-Object 'PreviewWindow+Point'
     $center.X = $x + [int]($width / 2)
     $center.Y = $y + [int]($height / 2)
+    if ($ClickFixture) {
+        $target = $child
+        while ($true) {
+            $at = New-Object 'PreviewWindow+Point'
+            $at.X = $rect.Left + 20
+            $at.Y = $rect.Top + 20
+            [void][PreviewWindow]::ScreenToClient($target,[ref]$at)
+            $inner = [PreviewWindow]::ChildWindowFromPointEx($target,$at,7)
+            if ($inner -eq [IntPtr]::Zero -or $inner -eq $target) { break }
+            $target = $inner
+        }
+        $position = [IntPtr](($at.Y -shl 16) -bor ($at.X -band 0xffff))
+        [void][PreviewWindow]::PostMessage($target,0x201,[IntPtr]1,$position)
+        [void][PreviewWindow]::PostMessage($target,0x202,[IntPtr]0,$position)
+    }
     [pscustomobject]@{
         visible = [PreviewWindow]::IsWindowVisible($child)
         onTop = [PreviewWindow]::ChildWindowFromPointEx($windowHandle, $center, 1) -eq $child

@@ -5,8 +5,7 @@ import { prepareBundledAgents } from './prepare-bundled-agents.mjs';
 
 export async function stagePackage(root) {
   await prepareBundledAgents();
-  await mkdir(path.join(root, 'backend'), { recursive: true });
-  await copyFile('dist-backend/worker.cjs', path.join(root, 'backend/worker.cjs'));
+  await mkdir(root, { recursive: true });
   await cp('.runtime', path.join(root, 'runtimes'), { recursive: true, force: true, filter: source => {
     const relative = path.relative('.runtime', source).replaceAll('\\', '/');
     return !/^(downloads(?:\/|$)|bridge(?:\/|$)|node\/node-v)/.test(relative) && !relative.includes('/.cache/') && !relative.endsWith('package-lock.json');

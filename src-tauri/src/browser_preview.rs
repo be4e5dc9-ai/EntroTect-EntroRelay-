@@ -264,6 +264,25 @@ fn bounds(value: &Value) -> Result<Rect, String> {
 }
 
 pub async fn dispatch(app: AppHandle, profile: PathBuf, params: Value) -> Result<Value, String> {
+    if matches!(params["action"].as_str(),Some("pick-read" | "scroll-read" | "reveal")) {
+        let (tx, rx) = oneshot::channel();
+        app.run_on_main_thread(move || {
+            let script = match params["action"].as_str() {
+                Some("reveal") => format!("({})( {}, {}, {})", include_str!("annotation_reveal.js"), include_str!("annotation_element.js"), params["anchor"], params["url"]),
+                Some("pick-read") => "window.__entrotectPick?.read() ?? null".into(),
+                _ => "window.scrollY".into(),
+            };
+            let id = params["id"].as_str().unwrap_or("");
+            let tx = std::sync::Mutex::new(Some(tx));
+            let _ = with_browser(id, |view| view.evaluate_script_with_callback(&script, move |raw| {
+                if let Some(tx)=tx.lock().unwrap().take() {
+                    let value = if raw.len() <= 16384 { serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null) } else {Value::Null};
+                    let _=tx.send(value);
+                }
+            }));
+        }).map_err(|e|e.to_string())?;
+        return tokio::time::timeout(std::time::Duration::from_secs(2),rx).await.ok().and_then(|r|r.ok()).ok_or_else(||"网页预览已关闭".into());
+    }
     let (sender, receiver) = oneshot::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
@@ -296,6 +315,9 @@ pub async fn dispatch(app: AppHandle, profile: PathBuf, params: Value) -> Result
                     });
                     Ok(())
                 }
+                Some("pick") => with_browser(id, |v|v.evaluate_script(&format!("{}({})",include_str!("annotation.js"),include_str!("annotation_element.js")))),
+                Some("pick-stop") => with_browser(id, |v|v.evaluate_script("window.__entrotectPick?.stop()")),
+                Some("scroll") => with_browser(id, |v|v.evaluate_script(&format!("window.scrollTo(0,{})",params["y"].as_u64().unwrap_or(0)))),
                 Some("back") => with_browser(id, WebView::go_back),
                 Some("forward") => with_browser(id, WebView::go_forward),
                 Some("reload") => with_browser(id, WebView::reload),

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { atomicJson } from '../backend/store';
+import { atomicJson } from './reference/store';
 import { launchTauri } from './tauri-launch';
 
 test('follows Windows display language, switches in place, and persists the override', async () => {

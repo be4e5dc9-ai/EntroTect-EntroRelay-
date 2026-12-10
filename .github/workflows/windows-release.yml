@@ -40,12 +40,14 @@ jobs:
           if ($releases | Where-Object { $_.tagName -eq "v$version" -and !$_.isDraft }) { throw 'This version is already public.' }
           "ENTROTECT_RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
       - run: pnpm install --frozen-lockfile
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo install trunk --locked --version 0.22.2
       - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+      - run: pnpm build
       - run: pnpm runtime:setup
       - run: pnpm test:workspace
       - run: pnpm test:store
-      - run: pnpm test:native
-      - run: pnpm test:sync
+      - run: pnpm test
       - name: Build signed installer
         env:
           ENTROTECT_RELEASE_REPOSITORY: ${{ github.repository }}
@@ -63,6 +65,14 @@ jobs:
           $installer = "release/windows-installer-$version/EntroTect_${version}_x64-setup.exe"
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $installer -Leaf)" | Add-Content "release/SHA256SUMS-$version.txt" -Encoding utf8NoBOM
+      - name: Run native Harness integration tests
+        run: |
+          $env:ENTROTECT_TEST_EXE = (Resolve-Path "release/tauri-$env:ENTROTECT_RELEASE_VERSION-win-x64-rust/EntroTect.exe").Path
+          $env:ENTROTECT_RUNTIME_DIR = Join-Path (Split-Path $env:ENTROTECT_TEST_EXE -Parent) 'runtimes'
+          $env:ENTROTECT_TEST_KIMI = Join-Path $env:ENTROTECT_RUNTIME_DIR 'kimi/node_modules/@moonshot-ai/kimi-code/dist/main.mjs'
+          $env:ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = Join-Path $env:ENTROTECT_RUNTIME_DIR 'zcode/resources/glm/provider/zcode-builtin.json'
+          $env:OPENCODE_DISABLE_MODELS_FETCH = 'true'
+          pnpm test:native
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

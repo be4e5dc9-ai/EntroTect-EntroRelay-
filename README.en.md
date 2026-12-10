@@ -4,19 +4,18 @@
 
 **A Windows workspace for projects, chats, and native coding agents.**
 
-EntroTect is a Tauri 2 desktop app that matches models to their native Harnesses and lets you override the choice for each chat. EntroRelay is the built-in context engine. It keeps chat history, converts the context needed to resume, and connects sessions across Harnesses.
+EntroTect is a Tauri 2 desktop app that lets you choose the Harness and model independently for each chat. Its built-in context engine, EntroRelay, stores chat history and prepares the context for resuming a chat with another Harness in the workspace.
 
-**0.8.1 Beta 1** supports **Windows x64** with English and Simplified Chinese interfaces.
+**0.9.0 Beta 1** supports **Windows x64** with English and Simplified Chinese interfaces.
 
-[Download the beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.8.1-beta.1) · [Changelog](CHANGELOG.en.md) · [Report an issue](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
+[Download the beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.0-beta.1) · [Changelog](CHANGELOG.en.md) · [Report an issue](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
 ![EntroTect workspace and file preview in a demo project](docs/images/workspace.png)
 
 ## What you can do
 
-- Pick a model and let EntroTect match its Harness, or choose one manually. Set reasoning effort using the levels supported by the model.
+- Choose a Harness and a model separately. Set reasoning effort using the levels supported by the model.
 - Group chats by project folder, search recent conversations, and resume a saved chat with another Harness between turns.
-- Choose which Harnesses, projects, or chats to sync and where to send them in the sync blueprint.
 - View native tool calls, reasoning, slash commands, and permission requests as the Harness exposes them.
 - Open file references at their line numbers. Browse images, Git diffs, and HTTP, HTTPS, or localhost pages in the sidebar.
 - Start selected Harnesses with the app, reuse compatible processes between turns, and pause with native cancellation.
@@ -39,13 +38,13 @@ Models, sign-in methods, tools, and reasoning options depend on the Harness and 
 
 1. Download the Windows x64 installer from Releases, or fully extract the portable ZIP and run `EntroTect.exe`.
 2. Add a project in the sidebar and choose a working directory.
-3. Open **Settings and connections** and choose a Harness. Reuse a native sign-in on this computer or enter an API key and endpoint.
-4. Select a model and send a task. Auto mode matches a Harness to the model. Manual mode lets you choose one.
+3. Open **Settings and connections → API providers** and choose a preset, then save an API key. You can also import a key from a standalone Harness or enter a custom endpoint, protocol and model list. Only providers with saved keys appear in the workspace model picker. Account sign-in is configured on each Harness page.
+4. Select a Harness and a model below the composer, then send a task.
 5. Let the turn finish, or pause and wait for the save, before switching Harnesses.
 
 Under **Settings and connections → General → Interface language**, select **Follow system**, **简体中文**, or **English**. Follow system uses Simplified Chinese for Chinese Windows display languages and English for other languages. Save settings to apply the change immediately. Chats and native Harness output stay in their original language.
 
-EntroTect uses the system WebView2 Runtime. Keep the `backend`, `runtimes`, and license files beside the executable in the portable edition. To reuse a native account, sign in with the official tool first, then verify the data directory in EntroTect.
+EntroTect uses the system WebView2 Runtime. Keep the `runtimes` directory and license files beside the executable in the portable edition. To reuse a native account, sign in with the official tool first, then verify the data directory in EntroTect.
 
 The installer carries a Tauri signature for in-app updates. Windows Authenticode publisher signing is currently unavailable.
 
@@ -63,15 +62,7 @@ flowchart LR
 
 EntroRelay stores the archive and effective resume context separately. After compaction, the workspace can still show saved older messages while the model uses the compacted context. Tool records, reasoning, and environment details are converted according to the target format and its capabilities.
 
-EntroRelay ships as part of EntroTect. The implementation starts in `backend/codec.ts`, `backend/portable-history.ts`, and the Harness history adapters. See the [architecture notes](docs/architecture.md).
-
-## Manage history sync
-
-Open **Import chat history** from the first-launch prompt or the sidebar. In the sync blueprint, expand a sender to browse its native projects and chats. Connect the sender's port to sync the whole Harness, or use an individual project or chat port. Choose the EntroTect workspace to import a chat locally. Connecting a standalone Harness also adds the chat to the workspace.
-
-Project links include future chats from the same origin. Individual chats can add or exclude targets. You can choose an origin when creating a project or chat, and keep it when switching models. Settings control automatic imports and exports. The blueprint can also sync on demand.
-
-Continue a linked chat at any participating endpoint and EntroRelay updates the existing sessions. If two endpoints diverge, compare their new messages in the blueprint and keep one version or both branches. Older records with uncertain origins can be reviewed individually or by project.
+Selecting another Harness starts the switch immediately. EntroRelay reuses a target session if it already contains the current chat revision. If conversion is needed, the composer waits for the target session to be ready before enabling send. Chats stay in the application's session directory when reusing a native sign-in. Previously imported chats can continue from their local snapshots. See the [architecture notes](docs/architecture.md).
 
 ## Work with files, Git, and pages
 
@@ -93,7 +84,7 @@ The installed edition checks for signed updates by default. When an update is av
 
 Beta installers use the Beta feed. Stable installers use the stable feed. Portable users can update by downloading a new ZIP from Releases. Harness updates have their own settings and take effect on the next launch.
 
-Projects, chats, settings, and sync records are stored under `%APPDATA%/EntroTectNative` by default. Windows DPAPI encrypts saved API keys. Native login credentials stay under the corresponding Harness's control.
+Projects, chats, settings, and context snapshots are stored under `%APPDATA%/EntroTectNative` by default. Windows DPAPI encrypts saved API keys. Native login credentials stay under the corresponding Harness's control.
 
 ## Beta scope and feedback
 
@@ -103,11 +94,13 @@ When reporting an issue, include the EntroTect version, Windows version, Harness
 
 ## Build from source
 
-Use Windows x64, Node.js 24, pnpm 11, stable Rust, MSVC C++ Build Tools, the Windows SDK, and WebView2. Runtime setup downloads the pinned Harness versions.
+The current source builds the desktop workbench and backend in Rust. Tauri embeds the WebAssembly workbench. Use Windows x64, stable Rust, Trunk, MSVC C++ Build Tools, the Windows SDK, and WebView2. Node.js 24 and pnpm 11 prepare the bundled Harnesses, package releases, and run integration tests.
 
 ```powershell
 git clone https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-.git
 cd EntroTect-EntroRelay-
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked --version 0.22.2
 pnpm install --frozen-lockfile
 pnpm runtime:setup
 pnpm desktop
@@ -117,13 +110,10 @@ Run `pnpm desktop:build` for a portable package or `pnpm desktop:installer` for 
 
 ```powershell
 pnpm build
-pnpm test:workspace
-pnpm test:store
-pnpm test:native
-pnpm test:sync
+pnpm test
 ```
 
-Set `ENTROTECT_TEST_EXE` to the built executable to run desktop regression tests with `pnpm test:e2e`. The tests use isolated data directories.
+Set `ENTROTECT_TEST_EXE` to a built executable for `pnpm test:e2e`. `pnpm test:native` exercises the native conversations and protocols for all five Harnesses. The suites use isolated data directories and local model fixtures.
 
 ## License
 

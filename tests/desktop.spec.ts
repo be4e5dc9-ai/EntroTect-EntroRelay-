@@ -1,10 +1,11 @@
+import { chooseModel } from './model-picker';
 import { test, expect } from '@playwright/test';
 import { launchTauri } from './tauri-launch';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { atomicJson } from '../backend/store';
+import { atomicJson } from './reference/store';
 import { modelFixture } from './fixture-server';
-import { defaultAgentConnection } from '../backend/settings';
+import { defaultAgentConnection } from './reference/settings';
 import { agentHarnesses, harnesses } from '../shared/types';
 
 test('desktop opens official login commands with app-owned profile directories', async () => {
@@ -52,7 +53,7 @@ test('desktop opens official login commands with app-owned profile directories',
   } finally { await desktop.close(); }
 });
 
-test('selecting a Codex model routes the desktop composer to a real Codex CLI', async () => {
+test('explicitly choosing Codex runs the desktop composer with a real Codex CLI', async () => {
   const fixture = await modelFixture();
   const root = path.resolve('.local', `desktop-codex-${Date.now()}`), workspace = path.join(root, 'project');
   await mkdir(workspace, { recursive: true });
@@ -67,7 +68,10 @@ test('selecting a Codex model routes the desktop composer to a real Codex CLI', 
       const { settings } = await api.bootstrap();
       await api.saveSettings(settings, { codex: 'local-fixture-only' });
     });
-    await page.getByRole('combobox', { name: '选择模型', exact: true }).selectOption('gpt-5.4');
+    await page.reload();
+    await chooseModel(page, 'api:legacy-codex:gpt-5.4');
+    await expect(page.locator('.active-harness')).toHaveText('DeepSeek Harness');
+    await page.getByRole('combobox', { name: '选择 Harness', exact: true }).selectOption('codex');
     await expect(page.locator('.active-harness')).toHaveText('Codex');
     const catalogues = page.evaluate(async workspace => Promise.all([
       window.entrotect!.nativeModels({ harness: 'codex', workspace, modelId: 'gpt-5.4' }),
@@ -110,40 +114,45 @@ test('automatic harness updates default on and each switch persists independentl
   } finally { await desktop.close(); }
 });
 
-test('closing the desktop does not start a second history scan', async () => {
-  const root = path.resolve('.local', `desktop-close-sync-${Date.now()}`);
+test('legacy sync rules no longer scan standalone history or expose sync actions', async () => {
+  const root = path.resolve('.local', `desktop-no-standalone-relay-${Date.now()}`);
   const home = path.join(root, 'codex');
-  const calls = path.join(root, 'history-list.log');
+  const log = path.join(root, 'scan.log');
   const executable = path.join(root, 'mock-codex.cjs');
-  await mkdir(home, { recursive: true });
-  await writeFile(executable, `
-    const fs = require('node:fs');
-    require('node:readline').createInterface({input: process.stdin}).on('line', line => {
-      const request = JSON.parse(line);
-      if (request.id === undefined) return;
-      if (request.method === 'thread/list') fs.appendFileSync(${JSON.stringify(calls)}, 'scan\\n');
-      const result = request.method === 'thread/list' ? {data: []} : {};
-      process.stdout.write(JSON.stringify({id: request.id, result}) + '\\n');
-    });
-  `);
-  await atomicJson(path.join(root, 'settings.json'), { defaultWorkspace: root, history: { autoImport: true, autoExport: false, importScope: 'all' },
-    startup: { followLast: false }, agents: { codex: { ...defaultAgentConnection('codex'), executable, home } } });
-  const desktop = await launchTauri({ ...process.env, ENTROTECT_DATA_DIR: root, ENTROTECT_TEST_SYNC: '1', ENTROTECT_TEST_UPDATES: '0' });
-  let closed = false;
+  const original = path.join(home, 'sessions', 'native.jsonl');
+  const blueprint = path.join(root, 'blueprint.json');
+  const bytes = 'existing independent history\n';
+  await mkdir(path.dirname(original), { recursive: true });
+  await writeFile(original, bytes);
+  await writeFile(executable, `require('node:fs').writeFileSync(${JSON.stringify(log)}, 'standalone session opened');`);
+  await atomicJson(path.join(root, 'settings.json'), {
+    defaultWorkspace: root, history: { autoImport: true, autoExport: true },
+    startup: { followLast: false }, agents: { codex: { ...defaultAgentConnection('codex'), executable, home } },
+  });
+  await atomicJson(blueprint, { version: 1, since: Date.now(), onboarded: true, confirmations: {},
+    rules: [{ scope: { source: { harness: 'codex', location: home }, workspace: '', wholeHarness: true }, target: 'workbench', enabled: true }],
+  });
+  const rules = await readFile(blueprint);
+  const desktop = await launchTauri({ ...process.env, ENTROTECT_DATA_DIR: root });
   try {
     const page = await desktop.firstWindow();
-    await expect.poll(() => page.evaluate(async () => {
-      const status = await window.entrotect!.historySyncStatus();
-      return !!status.lastSyncAt && !status.running;
-    })).toBe(true);
-    expect(await readFile(calls, 'utf8')).toBe('scan\n');
-    const start = Date.now();
-    await desktop.close();
-    closed = true;
-    expect(Date.now() - start).toBeLessThan(7_000);
-    expect(await readFile(calls, 'utf8')).toBe('scan\n');
-  } finally { if (!closed) await desktop.close(); }
+    const state = await page.evaluate(async () => {
+      const api = window.entrotect!;
+      const boot = await api.bootstrap();
+      const chat = await api.createConversation(boot.settings.defaultWorkspace, 'deepseek');
+      const changed = await api.switchHarness(chat.id, 'codex');
+      return { chats: boot.conversations, harness: changed.harness, syncActions: Object.keys(api).filter(key => /blueprint|syncHistory|importHistory|exportHistory/.test(key)) };
+    });
+    expect(state).toEqual({ chats: [], harness: 'codex', syncActions: [] });
+    await expect(page.getByTitle('导入历史对话')).toHaveCount(0);
+    await page.getByRole('button', { name: '设置与连接' }).click();
+    await expect(page.getByRole('button', { name: '历史与同步' })).toHaveCount(0);
+  } finally { await desktop.close(); }
+  await expect(readFile(log)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(original, 'utf8')).toBe(bytes);
+  expect(await readFile(blueprint)).toEqual(rules);
 });
+
 
 test('desktop finds all bundled CLIs with updates disabled and no external CLI on PATH', async () => {
   const root = path.resolve('.local', `desktop-bundled-clis-${Date.now()}`);
@@ -182,7 +191,7 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     defaultWorkspace:workspace,
   };
   await atomicJson(path.join(root,'settings.json'),settings);
-  const env={...process.env,ENTROTECT_DATA_DIR:root};delete env.ELECTRON_RUN_AS_NODE;
+  const env: NodeJS.ProcessEnv = {...process.env,ENTROTECT_DATA_DIR:root};delete env.ELECTRON_RUN_AS_NODE;
   const packaged = process.env.ENTROTECT_TEST_EXE;
   const launch = () => launchTauri(env);
   let desktop=await launch();
@@ -193,6 +202,7 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     expect(initial.health.filter(runtime => ['deepseek', 'zcode'].includes(runtime.harness)).every(runtime=>runtime.available)).toBe(true);
     if(packaged) expect(initial.settings.deepseek.args[0]).toContain('runtimes');
     await page.evaluate(async()=>{const boot=await window.entrotect!.bootstrap();await window.entrotect!.saveSettings(boot.settings,{deepseek:'local-dpapi-deepseek-key',zcode:'local-dpapi-zcode-key'});});
+    await page.reload();
     expect(await readFile(path.join(root,'settings.json'),'utf8')).toContain('@bundled/node');
     await page.getByRole('button',{name:/设置与连接/}).click();
     const preferences=page.getByRole('dialog',{name:'设置与连接'});
@@ -205,15 +215,23 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
       .toEqual({followLast:true,additional:['deepseek','zcode']});
     await page.getByRole('textbox',{name:'任务输入'}).fill('请记住 ALPHA-731，并简短确认。');
     await page.getByRole('button',{name:'发送任务',exact:true}).click();
-    await expect(page.getByRole('combobox',{name:'选择模型',exact:true})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'选择模型',exact:true})).toBeDisabled();
     await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('就绪');
     await expect(page.locator('.message.assistant')).toContainText('第一轮确认完成');
     const encrypted=await readFile(path.join(root,'credentials.v2.json'),'utf8');
     expect(encrypted).not.toContain('local-dpapi');
     fixture.reply('第二轮 ZCode 已读到 ALPHA-731，新增 BETA-842。');
-    await page.getByRole('combobox',{name:'选择模型',exact:true}).selectOption('glm-5.3');
-    await expect(page.locator('.active-harness')).toHaveText('ZCode');
+    await chooseModel(page, 'api:legacy-zcode:glm-5.3');
+    await expect(page.getByRole('button',{name:'选择模型',exact:true})).toHaveAttribute('data-model', 'api:legacy-zcode:glm-5.3');
+    await expect(page.locator('.active-harness')).toHaveText('DeepSeek Harness');
     await page.getByRole('textbox',{name:'任务输入'}).fill('新增 BETA-842，请继续。');
+    const callsBeforeSwitch = fixture.requests.filter(request => request.path.endsWith('/chat/completions')).length;
+    await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('zcode');
+    await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('正在切换到 ZCode');
+    await expect(page.getByRole('button',{name:'发送任务',exact:true})).toBeDisabled();
+    await expect(page.locator('.active-harness')).toHaveText('ZCode');
+    await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('就绪');
+    expect(fixture.requests.filter(request => request.path.endsWith('/chat/completions'))).toHaveLength(callsBeforeSwitch);
     await page.getByRole('button',{name:'发送任务',exact:true}).click();
     await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('就绪');
     await expect(page.locator('.message.assistant').last()).toContainText('第二轮 ZCode');
@@ -223,7 +241,8 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     await expect(page.locator('.context-modal pre')).toContainText('BETA-842');
     await page.locator('.context-modal header button').click();
     fixture.reply('第三轮 DeepSeek 已恢复 ALPHA-731 与 BETA-842。');
-    await page.getByRole('combobox',{name:'选择模型',exact:true}).selectOption('deepseek-flash');
+    await chooseModel(page, 'api:legacy-deepseek:deepseek-flash');
+    await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('deepseek');
     await expect(page.locator('.active-harness')).toHaveText('DeepSeek Harness');
     await page.getByRole('textbox',{name:'任务输入'}).fill('检查全部历史。');
     await page.getByRole('button',{name:'发送任务',exact:true}).click();
@@ -234,17 +253,17 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     expect(JSON.stringify(context.canonical)).not.toContain('local-dpapi');
     await expect(async()=>{const file=path.join(root,'conversations',(await page.evaluate(async()=>(await window.entrotect!.bootstrap()).conversations[0].id)),'native','zcode','provider.runtime.json');await expect(readFile(file)).rejects.toMatchObject({code:'ENOENT'});}).toPass();
     await page.screenshot({path:'.local/screenshots/conversation.png'});
-    // Manual override keeps the selected model; the local provider supports both.
+    // The local ZCode provider also supports the explicitly selected model.
     fixture.reply('手动 ZCode 执行 DeepSeek 模型，仍然保留全部历史。');
     await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('zcode');
     await expect(page.locator('.active-harness')).toHaveText('ZCode');
-    await expect(page.getByRole('combobox',{name:'选择模型',exact:true})).toHaveValue('deepseek-flash');
+    await expect(page.getByRole('button',{name:'选择模型',exact:true})).toHaveAttribute('data-model', 'api:legacy-deepseek:deepseek-flash');
     await page.getByRole('textbox',{name:'任务输入'}).fill('保持模型，使用手动选择的 harness。');
     await page.getByRole('button',{name:'发送任务',exact:true}).click();
     await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('就绪');
     await expect(page.locator('.message.assistant').last()).toContainText('手动 ZCode 执行 DeepSeek 模型');
-    expect(fixture.requests.filter(r=>r.path.includes('chat/completions')).at(-1)?.body.model).toBe('deepseek-flash');
-    await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('auto');
+    expect(fixture.requests.filter(r=>r.path.endsWith('/messages')).at(-1)?.body.model).toBe('deepseek-flash');
+    await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('deepseek');
     await expect(page.locator('.active-harness')).toHaveText('DeepSeek Harness');
     // Pause a real in-flight SDK request and prohibit switching until it settles.
     fixture.hold(true);
@@ -253,7 +272,8 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('正在工作');
     await page.getByRole('button',{name:'暂停任务'}).click();
     await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('就绪');
-    await page.getByRole('combobox',{name:'选择模型',exact:true}).selectOption('glm-5.3');
+    await chooseModel(page, 'api:legacy-zcode:glm-5.3');
+    await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('zcode');
     await expect(page.locator('.active-harness')).toHaveText('ZCode');
     await page.getByRole('textbox',{name:'任务输入'}).fill('这轮 ZCode 也将暂停。');
     await page.getByRole('button',{name:'发送任务',exact:true}).click();
@@ -266,7 +286,8 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     desktop=await launch();page=await desktop.firstWindow();
     await expect(page.locator('.active-harness')).toHaveText('ZCode');
     await expect(page.locator('.message.assistant').last()).toContainText('手动 ZCode');
-    await page.getByRole('combobox',{name:'选择模型',exact:true}).selectOption('deepseek-flash');
+    await chooseModel(page, 'api:legacy-deepseek:deepseek-flash');
+    await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('deepseek');
     await expect(page.locator('.active-harness')).toHaveText('DeepSeek Harness');
     fixture.reply('重启后的原生会话已继续。');
     await page.getByRole('textbox',{name:'任务输入'}).fill('恢复并继续。');await page.getByRole('button',{name:'发送任务',exact:true}).click();
@@ -282,7 +303,8 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('正在启动');
     await page.getByRole('button',{name:'暂停任务'}).click();
     await expect(page.getByRole('status',{name:'运行状态',exact:true})).toHaveText('就绪');
-    await page.getByRole('combobox',{name:'选择模型',exact:true}).selectOption('glm-5.3');
+    await chooseModel(page, 'api:legacy-zcode:glm-5.3');
+    await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('zcode');
     await expect(page.locator('.active-harness')).toHaveText('ZCode');
     console.log('DESKTOP_NATIVE_ROUND_TRIP_OK',root);
   } finally {await desktop.close();await fixture.close();}

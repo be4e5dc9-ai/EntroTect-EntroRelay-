@@ -1,48 +1,35 @@
 {
   "name": "entrotect",
-  "version": "0.8.1-beta.1",
+  "version": "0.9.0-beta.1",
   "license": "Apache-2.0",
   "description": "Windows agent workspace with native DeepSeek Harness, ZCode, Kimi Code, OpenCode, and Codex execution",
   "author": "EntroTect",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "build": "tsc -b && tsc -p tsconfig.backend.json && vite build && node scripts/build.mjs",
-    "preview": "vite preview --host 127.0.0.1",
-    "desktop": "pnpm build && tauri dev",
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-ui.ps1 -Serve",
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-ui.ps1",
+    "desktop": "tauri dev",
     "desktop:build": "tauri build --no-bundle && node scripts/package.mjs",
     "desktop:installer": "pnpm build && node scripts/package-updater.mjs",
-    "test": "node scripts/test-native.mjs",
-    "test:native": "node scripts/test-native.mjs",
+    "test": "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin entrotect && cargo test --locked --manifest-path rust/core/Cargo.toml --features zcode,deepseek",
+    "test:native": "playwright test tests/rust-storage.spec.ts tests/rust-zcode.spec.ts tests/rust-acp.spec.ts tests/rust-codex.spec.ts tests/internal-relay.spec.ts tests/shared-api.spec.ts",
     "test:e2e": "playwright test",
     "runtime:setup": "node scripts/setup-runtime.mjs",
     "test:workspace": "node scripts/test-workspace.mjs",
-    "test:history": "node scripts/test-history.mjs",
     "test:updates": "esbuild tests/runtime-updates.ts --bundle --platform=node --format=esm --outfile=.local/runtime-updates-test.mjs && node --test .local/runtime-updates-test.mjs",
     "test:agents": "esbuild tests/agent-native.ts --bundle --platform=node --format=esm --outfile=.local/agent-native-test.mjs && node --test .local/agent-native-test.mjs",
-    "test:store": "node scripts/test-store.mjs",
-    "test:sync": "node scripts/test-sync.mjs",
-    "test:blueprint": "esbuild tests/blueprint.ts tests/blueprint-codex.ts tests/blueprint-relay.ts --bundle --platform=node --format=esm --out-extension:.js=.mjs --outdir=.local/blueprint-tests && node --test .local/blueprint-tests/blueprint.mjs .local/blueprint-tests/blueprint-codex.mjs .local/blueprint-tests/blueprint-relay.mjs"
-  },
-  "dependencies": {
-    "@tauri-apps/api": "^2.12.4",
-    "lucide-react": "^0.577.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "test:store": "node scripts/test-store.mjs"
   },
   "devDependencies": {
     "7zip-bin": "^5.2.0",
     "@playwright/test": "^1.56.0",
     "@tauri-apps/cli": "^2.12.4",
     "@types/node": "^24.0.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "latest",
     "esbuild": "^0.27.0",
+    "json5": "2.2.3",
+    "smol-toml": "1.6.1",
     "typescript": "^5.9.0",
-    "vite": "latest"
+    "yaml": "2.8.3"
   }
 }

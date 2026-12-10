@@ -20,6 +20,8 @@ test('native maximize state, sidebar directions and official brand assets',async
   await restore.click();await expect(maximize).toHaveAttribute('aria-pressed','false');await expect(maximize.locator('.lucide-square')).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>innerWidth)).toBe(original.width);
   const collapseLeft=page.getByRole('button',{name:'收起侧边栏',exact:true});
+  await expect(collapseLeft).toHaveCSS('width','34px');
+  await expect(collapseLeft).toHaveCSS('border-radius','7px');
   const leftPane=page.locator('.workspace-pane').first(),rightPane=page.locator('.project-pane');
   const width=(pane:typeof leftPane)=>pane.evaluate(node=>node.getBoundingClientRect().width);
   const workspace=page.locator('.workspace-layout');
@@ -32,6 +34,7 @@ test('native maximize state, sidebar directions and official brand assets',async
   await expect.poll(()=>width(leftPane)).toBeGreaterThan(200);
   await expect(page.getByRole('complementary',{name:'项目侧栏'})).toBeHidden();
   const expandRight=page.getByRole('button',{name:'展开项目侧栏',exact:true});
+  await expect(expandRight).toHaveCSS('border-radius','7px');
   await expect(expandRight.locator('.lucide-panel-right-open')).toBeVisible();await expandRight.click();
   await expect(page.getByRole('complementary',{name:'项目侧栏'})).toBeVisible();
   await expect.poll(()=>width(rightPane)).toBeGreaterThan(250);
@@ -46,7 +49,7 @@ test('native maximize state, sidebar directions and official brand assets',async
    const box=(await handle.boundingBox())!;
    const x=box.x+box.width/2,y=box.y+100;
    await handle.evaluate(element=>element.addEventListener('pointerdown',event=>{
-    element.dataset.testPointerId=String(event.pointerId);
+    element.dataset.testPointerId=String((event as PointerEvent).pointerId);
    },{once:true}));
    await page.mouse.move(x,y);
    await page.mouse.down();
@@ -89,7 +92,7 @@ test('native maximize state, sidebar directions and official brand assets',async
   }
   await loaded('deepseek');await loaded('deepseek-harness');
   await page.screenshot({path:'.local/screenshots/official-deepseek.png'});
-  await page.getByRole('combobox',{name:'选择模型',exact:true}).selectOption('glm-5.3');
+  await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('zcode');
   await loaded('glm');await loaded('zcode');
   await page.screenshot({path:'.local/screenshots/official-glm-zcode.png'});
   await page.getByRole('button',{name:/设置与连接/}).click();

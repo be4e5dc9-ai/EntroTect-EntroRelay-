@@ -4,20 +4,19 @@
 
 **把项目、对话和原生 Agent 执行器放进同一个桌面工作区。**
 
-EntroTect 是基于 Tauri 2 的 Windows 桌面应用。选择模型时，它会自动匹配对应的 Harness，也支持手动选择。EntroRelay 是集成在应用中的上下文转换引擎，负责保存历史、转换有效续聊内容，并连接不同 Harness 的原生会话。
+EntroTect 是基于 Tauri 2 的 Windows 桌面应用。每条对话可以独立选择 Harness 和模型。内置引擎 EntroRelay 保存对话历史，并为工作台内选中的 Harness 准备续聊内容。
 
-当前版本 **0.8.1 Beta 1**，支持 **Windows x64**，提供简体中文和英文界面。
+当前版本 **0.9.0 Beta 1**，支持 **Windows x64**，提供简体中文和英文界面。
 
-[下载 Beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.8.1-beta.1) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
+[下载 Beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.0-beta.1) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
 ![EntroTect 工作区与文件预览，使用演示项目](docs/images/workspace.png)
 
 ## 在同一段工作中选择合适的执行器
 
-- **按模型自动匹配 Harness**，同时保留手动覆盖、原生模型列表和受支持的思考强度。
+- **分别选择 Harness 和模型**，查看原生模型列表和受支持的思考强度。
 - **按项目组织对话**，可打开已有目录或创建新目录，搜索项目和历史会话。
 - **跨 Harness 续聊**，本轮结束或暂停保存后，可切换执行器并继续使用已保存的上下文。
-- **可控的历史同步**，在蓝图上按 Harness、项目或单个对话选择同步范围和目标。
 - **查看执行过程**，展示 Harness 提供的工具调用、思考内容、斜杠命令、权限请求和运行状态。
 - **在侧栏查看结果**，浏览项目文件、图片、Git 差异，以及普通网页和 localhost 开发页面。文件引用支持行号定位。
 - **保留后台运行环境**，支持启动预热和本轮结束后复用进程，暂停通过 Harness 的原生取消能力处理。
@@ -40,17 +39,17 @@ Windows 发布包内置五种 Harness 的初始运行版本。
 
 1. 从 Releases 下载 Windows x64 安装包，运行安装程序。也可以下载便携 ZIP，完整解压后运行其中的 `EntroTect.exe`。
 2. 在左侧添加项目，选择你的工作目录。
-3. 打开「设置与连接」，选择 Harness。可以复用本机原生工具的登录，也可以填写 API Key 和服务地址。
-4. 选择模型，输入任务。自动模式会匹配 Harness，手动模式允许自行指定。
+3. 在「设置与连接 → API 供应商」选一个预设并保存 API Key，或从独立 Harness 导入已保存的 Key。自定义供应商可填写地址、协议与模型。主界面的模型菜单会列出已保存 Key 的供应商，选中模型即可使用对应连接。账号登录在各 Harness 的连接页配置。
+4. 在输入框下方选择 Harness 和模型，然后输入任务。
 5. 等待本轮结束，或点击暂停并等待保存完成，即可切换模型和 Harness。
 
-应用使用系统 WebView2 Runtime。便携版需要保留同目录的 `backend`、`runtimes` 和许可文件。首次使用原生登录时，可先在官方工具中完成登录，再检查应用中的数据目录设置。
+应用使用系统 WebView2 Runtime。便携版需要保留同目录的 `runtimes` 和许可文件。首次使用原生登录时，可先在官方工具中完成登录，再检查应用中的数据目录设置。
 
 本体安装包采用 Tauri 更新签名校验。该签名用于验证应用内更新，Windows 发布者证书签名尚未配置。
 
 ## EntroRelay 如何续聊
 
-EntroRelay 先读取原生会话，将内容保存为统一上下文，再为目标 Harness 生成可恢复的原生数据。转换与写回在本轮结束或暂停保存后进行。
+本轮结束或暂停保存后，EntroRelay 从工作台的原生会话生成统一快照。选中另一个 Harness 时，EntroRelay 随即开始切换，优先复用已经保存到当前对话版本的会话。需要转换时，工作台会在目标会话准备完成后启用发送。
 
 ```mermaid
 flowchart LR
@@ -64,15 +63,7 @@ flowchart LR
 
 历史归档与有效续聊内容分别保存。发生上下文压缩后，界面仍可展示已保存的过往消息，模型使用压缩后的有效内容。工具记录、推理内容和系统环境会根据目标 Harness 的格式与能力转换。
 
-EntroRelay 当前随 EntroTect 一起发布，转换实现位于 `backend/codec.ts`、`backend/portable-history.ts` 及各 Harness 的历史适配模块。开发细节见[架构说明](docs/architecture.md)。
-
-## 历史同步由你决定
-
-首次启动会提示前往「导入历史对话」。在同步蓝图里，点左侧节点可展开它的原生项目和对话。拖动节点右侧的端口可连接整个 Harness，也可从单个项目或对话连线。只想在 EntroTect 继续时，连到「EntroTect 工作台」。连到其他 Harness 时，对话也会加入工作台。
-
-项目连线涵盖该来源下以后新增的对话。单条对话可以增加或排除目标。新建项目和对话时可以指定原生归属，之后切换模型会保留归属。设置中的自动导入、自动导出控制后台执行，蓝图也支持手动同步。
-
-在任一已连接端续聊，EntroRelay 会检查记录并复用目标会话。若两端都从上次同步处分叉，可以在蓝图中比较新增内容，选择保留一侧或保留两条分支。来源待确认的旧记录可以逐条或按项目确认。
+跨 Harness 续聊在 EntroTect 的工作台内完成。复用原生登录时，对话也保存在应用的会话目录。此前已加入工作台的对话可以继续使用本地快照。开发细节见[架构说明](docs/architecture.md)。
 
 ## 工作区与预览
 
@@ -94,11 +85,11 @@ EntroRelay 当前随 EntroTect 一起发布，转换实现位于 `backend/codec.
 
 Beta 安装版使用 Beta 更新清单，正式版本使用稳定版更新源。便携版通过 Releases 下载新包更新。Harness 更新有独立开关，新运行版本准备完成后在下一次启动时启用，并清理本应用管理的旧运行版本。
 
-应用数据默认保存在 `%APPDATA%/EntroTectNative`，包括项目索引、对话、设置和同步记录。API Key 通过 Windows DPAPI 加密保存。原生登录凭据由相应 Harness 管理。
+应用数据默认保存在 `%APPDATA%/EntroTectNative`，包括项目索引、对话、上下文快照和设置。API Key 通过 Windows DPAPI 加密保存。原生登录凭据由相应 Harness 管理。
 
 ## Beta 范围与后续计划
 
-Beta 面向 Windows x64。跨 Harness 转换仍在持续完善，供应商服务与原生协议的变化可能影响个别连接。自动回归使用真实 Harness 和本地模型响应服务，覆盖运行、暂停、续聊及同步流程。真实付费账号和线上模型效果需要另行验证。
+Beta 面向 Windows x64。跨 Harness 转换仍在持续完善，供应商服务与原生协议的变化可能影响个别连接。自动回归使用真实 Harness 和本地模型响应服务，覆盖运行、暂停和工作台内续聊。真实付费账号和线上模型效果需要另行验证。
 
 **界面语言**可在「设置与连接 → 通用 → 界面语言」选择。跟随系统时，中文 Windows 使用简体中文，其他系统语言使用 English。保存后立即生效。历史消息和原生 Harness 输出保留原文。
 
@@ -106,11 +97,13 @@ Beta 面向 Windows x64。跨 Harness 转换仍在持续完善，供应商服务
 
 ## 从源码运行
 
-开发环境需要 Windows x64、Node.js 24、pnpm 11、Rust stable、MSVC C++ Build Tools、Windows SDK 和 WebView2。运行时准备会下载固定版本的原生 Harness。
+当前源码使用 Rust 实现桌面工作台和后台，工作台编译为 WebAssembly 并嵌入 Tauri。开发环境需要 Windows x64、Rust stable、Trunk、MSVC C++ Build Tools、Windows SDK 和 WebView2。Node.js 24 与 pnpm 11 用于准备 Harness、打包和运行集成测试。
 
 ```powershell
 git clone https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-.git
 cd EntroTect-EntroRelay-
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked --version 0.22.2
 pnpm install --frozen-lockfile
 pnpm runtime:setup
 pnpm desktop
@@ -120,13 +113,10 @@ pnpm desktop
 
 ```powershell
 pnpm build
-pnpm test:workspace
-pnpm test:store
-pnpm test:native
-pnpm test:sync
+pnpm test
 ```
 
-桌面回归可设置 `ENTROTECT_TEST_EXE` 指向构建后的程序，再运行 `pnpm test:e2e`。测试使用独立数据目录。
+桌面回归可设置 `ENTROTECT_TEST_EXE` 指向构建后的程序，再运行 `pnpm test:e2e`。`pnpm test:native` 测试五个原生 Harness 的会话和协议。测试使用独立数据目录及本地模型响应服务。
 
 ## 许可证与第三方组件
 

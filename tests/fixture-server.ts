@@ -1,7 +1,12 @@
-import { createServer } from 'node:http';
-export async function modelFixture() {
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
+import { createZstdDecompress } from 'node:zlib';
+import type { ApiProtocol } from '../shared/types';
+export async function modelFixture(options?: { deepseekKey?: string; authorizeTurn?: (body: unknown, key?: string) => boolean;
+  tls?: { key: Buffer; cert: Buffer }; codexWorkspace?: string; protocol?: ApiProtocol; cachedInput?: number }) {
   const requests: { path: string; body: any; authorization?: string }[] = [];
   const usageRequests: { path: string; authorization?: string }[] = [];
+  const cachedInput = options?.cachedInput ?? 0;
   let reply = '第一轮确认完成：ALPHA-731';
   let hold = false;
   let codexContextOverflow = false;
@@ -9,7 +14,7 @@ export async function modelFixture() {
   let readFilePath: string | undefined;
   let authorizeResponse: ((authorization?: string) => boolean | Promise<boolean>) | undefined;
   const oauthRefreshResponses = new Map<string, object>();
-  const server = createServer(async (req, res) => {
+  async function respond(req: IncomingMessage, res: ServerResponse) {
     if (req.method === 'GET' && req.url === '/api/v0/users/get_user_summary') {
       usageRequests.push({ path: req.url, authorization: req.headers['x-dsh-auth-token'] as string | undefined });
       if (!nativeAuthorized) { res.writeHead(401).end(); return; }
@@ -31,7 +36,9 @@ export async function modelFixture() {
       res.end(JSON.stringify(req.url === '/user/balance' ? balance : quota));
       return;
     }
-    let raw = ''; for await (const chunk of req) raw += chunk;
+    const stream = req.headers['content-encoding'] === 'zstd' ? req.pipe(createZstdDecompress()) : req;
+    stream.setEncoding('utf8');
+    let raw = ''; for await (const chunk of stream) raw += chunk;
     const body = !raw ? {} : String(req.headers['content-type']).startsWith('application/x-www-form-urlencoded')
       ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw);
     requests.push({ path: req.url!, body, authorization: req.headers.authorization });
@@ -39,7 +46,31 @@ export async function modelFixture() {
     if (refreshResponse) {
       res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(refreshResponse)); return;
     }
+    if (options?.codexWorkspace && req.method === 'GET') {
+      const accounts = [{ id: options.codexWorkspace, workspace_backend_origin: 'NO_CONSTRAINT', account_routing_override: 'NO_CONSTRAINT' }];
+      const result = req.url?.includes('/accounts/check') ? { accounts }
+        : req.url?.includes('/codex/models') ? { models: [] } : {};
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(result));
+      return;
+    }
     if (req.method === 'GET') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ data: [{ id:'deepseek-flash' },{ id:'glm-5.3' }] })); return; }
+    if (req.url?.endsWith('/messages') && options?.deepseekKey && req.headers['x-api-key'] !== options.deepseekKey) {
+      res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'Unexpected DeepSeek fixture API key' } }));
+      return;
+    }
+    const key = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : req.headers.authorization?.replace(/^Bearer /, '');
+    const path = req.url?.replace(/\?.*$/, '') ?? '';
+    const protocol = path.endsWith('/messages') ? 'messages' : path.endsWith('/chat/completions') ? 'chat-completions'
+      : path.endsWith('/responses') ? 'responses' : undefined;
+    if (protocol && options?.protocol && protocol !== options.protocol) {
+      res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'Fixture only supports ' + options.protocol } }));
+      return;
+    }
+    if (req.url && /\/(messages|chat\/completions|responses)$/.test(req.url) && options?.authorizeTurn && !options.authorizeTurn(body, key)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'Unexpected fixture credential source' } }));
+      return;
+    }
     if (req.url?.endsWith('/responses') && authorizeResponse && !await authorizeResponse(req.headers.authorization)) {
       res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { message: 'Fixture token expired' } }));
       return;
@@ -55,7 +86,7 @@ export async function modelFixture() {
     if (req.url?.endsWith('/responses')) {
       const send = (type: string, value: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`);
       const message = { id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: reply, annotations: [] }] };
-      const response = { id: 'resp_fixture', object: 'response', model: body.model, created_at: Math.floor(Date.now() / 1000), status: 'completed', output: [message], usage: { input_tokens: 80, output_tokens: 20, total_tokens: 100, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } };
+      const response = { id: 'resp_fixture', object: 'response', model: body.model, created_at: Math.floor(Date.now() / 1000), status: 'completed', output: [message], usage: { input_tokens: 80, output_tokens: 20, total_tokens: 100, input_tokens_details: { cached_tokens: cachedInput }, output_tokens_details: { reasoning_tokens: 0 } } };
       send('response.created', { response: { ...response, status: 'in_progress', output: [] } });
       send('response.output_item.added', { output_index: 0, item: { ...message, status: 'in_progress', content: [] } });
       send('response.output_text.delta', { item_id: message.id, output_index: 0, content_index: 0, delta: reply });
@@ -64,7 +95,7 @@ export async function modelFixture() {
       res.end();
     } else if (req.url?.includes('messages')) {
       const send = (type: string, value: any) => res.write(`event: ${type}\ndata: ${JSON.stringify(value)}\n\n`);
-      send('message_start', { type:'message_start', message:{id:`msg_${Date.now()}`,type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,usage:{input_tokens:80,output_tokens:0}} });
+      send('message_start', { type:'message_start', message:{id:`msg_${Date.now()}`,type:'message',role:'assistant',model:body.model,content:[],stop_reason:null,usage:{input_tokens:80 - cachedInput,cache_read_input_tokens:cachedInput,output_tokens:0}} });
       send('content_block_start',{type:'content_block_start',index:0,content_block:{type:'text',text:''}});
       send('content_block_delta',{type:'content_block_delta',index:0,delta:{type:'text_delta',text:reply}});
       send('content_block_stop',{type:'content_block_stop',index:0});
@@ -77,10 +108,11 @@ export async function modelFixture() {
       const toolCall = fileArgument && { index: 0, id: 'call_entrotect_fixture_read', type: 'function', function: { name: reader.name, arguments: JSON.stringify({ [fileArgument]: readFilePath }) } };
       if (toolCall) readFilePath = undefined;
       res.write(`data: ${JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',...(toolCall ? { tool_calls: [toolCall] } : { content: reply })},finish_reason:null}]})}\n\n`);
-      res.write(`data: ${JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:toolCall ? 'tool_calls' : 'stop'}],usage:{prompt_tokens:80,completion_tokens:20,total_tokens:100}})}\n\n`);
+      res.write(`data: ${JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:toolCall ? 'tool_calls' : 'stop'}],usage:{prompt_tokens:80,completion_tokens:20,total_tokens:100,prompt_tokens_details:{cached_tokens:cachedInput}}})}\n\n`);
       res.end('data: [DONE]\n\n');
     }
-  });
+  }
+  const server = options?.tls ? createSecureServer(options.tls, respond) : createServer(respond);
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  return { origin:`http://127.0.0.1:${(server.address() as any).port}`,requests,usageRequests,reply(value: string){reply=value;},hold(value:boolean){hold=value;},codexContextOverflow(value:boolean){codexContextOverflow=value;},readFile(value: string){readFilePath=value;},nativeAuthorized(value:boolean){nativeAuthorized=value;},authorizeCodex(value: typeof authorizeResponse){authorizeResponse=value;},refreshOAuth(path: string, value: object){oauthRefreshResponses.set(path, value);},async close(){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));} };
+  return { origin:`${options?.tls ? 'https' : 'http'}://127.0.0.1:${(server.address() as any).port}`,requests,usageRequests,reply(value: string){reply=value;},hold(value:boolean){hold=value;},codexContextOverflow(value:boolean){codexContextOverflow=value;},readFile(value: string){readFilePath=value;},nativeAuthorized(value:boolean){nativeAuthorized=value;},authorizeCodex(value: typeof authorizeResponse){authorizeResponse=value;},refreshOAuth(path: string, value: object){oauthRefreshResponses.set(path, value);},async close(){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));} };
 }

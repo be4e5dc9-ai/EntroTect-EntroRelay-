@@ -1,86 +1,67 @@
 # Tauri 2 architecture
 
-React UI → typed Tauri invoke → Rust process supervisor → anonymous stdio pipes →
-Node harness service → native DeepSeek SDK / ZCode agent-server or standalone CLI.
+The desktop workbench uses Leptos compiled to WebAssembly and calls the Tauri
+host through a small IPC layer. The Rust host owns window lifecycle, workspace
+storage, Windows DPAPI, turn scheduling, event projection and process management
+for the five Harness runtimes. Chat history, drafts, pins, and review annotations
+keep their existing on-disk formats.
 
-Rust owns the WebView2 window, lifecycle, native file dialogs, local path opening,
-Windows DPAPI and backend startup. The TypeScript service owns persistent
-conversation IDs, run locks, journals, context conversion and native bindings.
-Its JSON protocol permits asynchronous UI events, request/reply correlation and
-private DPAPI callbacks. No HTTP daemon is exposed for application control.
+Harness protocol frames use the child process's stdin and stdout. The DeepSeek
+desktop plugin receives pause, command and flush requests through a separate
+Windows named pipe that accepts only a process in its assigned job. Replies
+use the SDK's JSON-RPC output. Pausing a resident turn keeps the process and
+session available. ZCode's standalone login path runs a one-shot CLI for each
+turn. Exiting the desktop closes the process jobs and their descendants.
 
 The user-data directory remains %APPDATA%/EntroTectNative. Native account settings
 stay in vendor homes, while sessions are isolated per application conversation.
-New credentials use credentials.v2.json, encrypted by Windows DPAPI in Rust.
-Legacy Electron credentials are retained and require re-entry because the previous
-Chromium encryption envelope is not the same format.
+API provider records store the endpoint, protocol and model catalog. Presets
+prefill these fields. Importing a standalone API key creates the same kind of
+provider record as entering a key manually. The Rust host saves both through
+Windows DPAPI in credentials.v2.json. The workbench receives metadata for
+providers with stored keys. Legacy API connection records can be migrated into
+this catalog. Account login and token refresh use each Harness's native flow.
 
-Model ID and harnessMode persist on each conversation. Model selection resets
-routing to the configured preferred harness; manual override preserves the model.
-The model ID is applied to the actual native request and ZCode model selection.
-Unsupported server/model/protocol combinations fail through native validation.
+API requests use an authenticated loopback endpoint. EntroTect issues a scoped
+local token for the selected provider and forwards its real key upstream. The
+relay translates between Chat Completions, Responses and Anthropic Messages
+when the Harness and provider require different formats.
 
-Imports run only while native execution is stopped. EntroTect reads the DeepSeek
-message surface and ZCode compaction boundaries directly. Its native writers
-preserve the main conversation archive separately from effective resume context.
-Existing `.hbridge.json` checkpoints remain readable. The target regenerates environmental scaffolding. Manual copies preserve
-the source; automatic updates use recorded fingerprints and conflict branches.
-Failed harness conversions leave the source harness selected.
+A model selection includes its API provider identity or its native login
+Harness. This lets two providers expose the same model ID and keeps an API
+selection portable when switching Harnesses. A native login selection switches
+to the target Harness's own account default when changing Harnesses. Legacy
+chats without an explicit selection use their configured default.
 
-The distribution contains a Tauri executable, backend/worker.cjs and runtimes/.
-Bundled paths are stored symbolically. Cargo target paths are discovered via cargo
-metadata. Original Electron build artifacts under release/ are historical only;
-0.2+ builds and dependencies contain no Electron.
+The application keeps one chat ID with a separate native session binding for
+each Harness. Each binding records which chat revision it contains. Selecting
+a new Harness for an idle chat takes the conversation lock immediately and reuses
+the target binding when its revision matches. Otherwise the Rust engine prepares
+and reopens the target session before committing the new route. The source route
+stays available when preparation fails. A draft without a session records the
+starting Harness and creates its first native session when a turn begins.
 
-HistoryService discovers native histories independently from the application index.
-DSH discovery reads only the header frame and title cache; full import decodes all
-concatenated Zstandard frames. Same-harness copies retain original events, sequence
-numbers, compaction boundaries and metadata. New IDs also rebind native delivery
-checkpoints. Exported DSH logs use a separate compressed header frame and register
-a desktop session in the v2 workspace index with a v7 projection title cache.
-Index updates use an application lock, change detection, atomic rename and backup.
-Atomic JSON replacement retries short Windows sharing violations with bounded
-backoff; vendor index preconditions are re-read on every retry. The existing file
-is never deleted to work around a lock.
+Rust writes the unified snapshot atomically. When a Harness has compacted its
+context, the snapshot stores the archived events and the effective resume
+events. Equal histories share the archive in the file. Rust reads and writes
+DeepSeek session logs and ZCode's SQLite representation directly, including
+their compaction boundaries. Rust reads Kimi and Codex logs and OpenCode's
+SQLite history. Those adapters use the native CLI or protocol to open the new
+runtime session and use the same snapshot format.
 
-ZCode copies session/message/part/session_entry rows from a consistent read
-transaction, remaps native IDs and references, and inserts them in one destination
-transaction. SQLite's online backup includes committed WAL contents. Source-only
-columns missing from the destination cause a compatibility error instead of silent
-data loss. Native account configuration stays outside the copied data.
+The unified format keeps support for existing `.hbridge.json` checkpoints.
+The snapshot reader resolves the stored filename inside the current
+conversation directory, including after a profile move. Previously imported
+chats resume from the workbench copy. If a legacy binding points outside the
+application and its snapshot is missing, the app can rebuild a snapshot from
+its saved messages. The current application handles Harness changes only
+within the workspace. Legacy blueprint and synchronization files remain on disk.
 
-Manual imports that create a copy are staged and cold-restored before the conversation index is
-published. Automatic imports read histories offline, including missing-project
-records, and use fresh native bindings when refreshing an existing application
-conversation. Canonical context is produced from the copied
-native history, so it corresponds to the imported snapshot. Exports acquire the
-conversation operation lock and stage any conversion before changing vendor stores.
-The first publication allocates a native ID in the destination profile. Manual
-saves and automatic writes reuse that mapping, including after a restart.
-Codex and Kimi keep runtime sessions in private directories when using the
-standalone account. Creating a local chat records its declared origin.
-
-HistorySync checks explicit blueprint rules on startup, at stopped turn boundaries
-and every 15 seconds. A new profile has no rules. Expanding a sender reads its
-catalog. Connecting a project subscribes to its native chats, including future
-chats. A chat can override individual project targets. The connection index
-records native identities, application revisions and native fingerprints. If
-linked endpoints diverge, the worker saves both transcripts and pauses the
-affected connection until the user chooses a branch or keeps both.
-
-An external native desktop process can retain decoded histories while idle.
-Automatic write-back defers while that client is running, rechecking immediately
-before commit; the current worker's descendants are excluded. Unchanged record
-fingerprints are checked again at atomic file replacement / SQLite transaction.
-Automatic backups cover only the affected record and retain five versions per
-mapping, under the application profile. Native account configuration is unchanged.
-Automatic synchronization does not resume an agent: it copies persisted state,
-initializing an empty ZCode schema without model credentials when needed. This
-also keeps user plugins and retained goals from being started merely by syncing.
-Native provenance and the mapping index identify published copies. Only the
-original chat appears in the sender tree. Ambiguous legacy histories await
-confirmation before participating in a project rule. Unpublished export staging directories are removed within a verified
-application-data boundary; published conversation directories are retained.
+The distribution contains a Tauri executable with the WebAssembly workbench
+embedded and a `runtimes/` folder for the bundled CLIs and their dependencies.
+Bundled executable paths are stored symbolically. Node.js supports the vendor
+CLIs and their installation. TypeScript in `tests/` and `shared/` supplies
+integration fixtures and tooling for reviewing compatibility with earlier builds.
 
 Reasoning choices are declared separately from model execution. The UI lists only
 documented distinct tiers, and the backend validates selections. DeepSeek SDK

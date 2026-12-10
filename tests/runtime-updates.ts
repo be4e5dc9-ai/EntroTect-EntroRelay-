@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { compareRuntimeVersions, isRuntimeVersion, verifyRuntime, type RuntimeSource } from '../backend/runtime-release';
-import { RuntimeUpdates } from '../backend/runtime-updates';
-import { bundledRuntimeKey, defaultAgentConnection, harnessEntry, SettingsStore } from '../backend/settings';
-import { atomicJson } from '../backend/store';
+import { compareRuntimeVersions, isRuntimeVersion, verifyRuntime, type RuntimeSource } from './reference/runtime-release';
+import { RuntimeUpdates } from './reference/runtime-updates';
+import { bundledRuntimeKey, defaultAgentConnection, harnessEntry, SettingsStore } from './reference/settings';
+import { atomicJson } from './reference/store';
 import { agentHarnesses, harnesses, type Harness, type HarnessUpdateStatus } from '../shared/types';
 
 test('release versions reject unsafe paths and follow prerelease ordering', () => {

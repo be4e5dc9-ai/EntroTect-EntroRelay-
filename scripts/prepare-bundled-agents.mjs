@@ -45,9 +45,9 @@ export async function prepareBundledAgents() {
   try {
     const loader = path.join(work, 'prepare.cjs');
     await build({ stdin: { contents: `
-      export { OfficialRuntimeSource, verifyNpmRuntime, verifyRuntime } from './backend/runtime-release';
-      export { harnessEntry } from './backend/settings';
-      export { atomicJson } from './backend/store';
+      export { OfficialRuntimeSource, verifyNpmRuntime, verifyRuntime } from './tests/reference/runtime-release';
+      export { harnessEntry } from './tests/reference/settings';
+      export { atomicJson } from './tests/reference/store';
     `, resolveDir: project }, outfile: loader, bundle: true, platform: 'node', format: 'cjs', target: 'node24' });
     const { OfficialRuntimeSource, verifyNpmRuntime, verifyRuntime, harnessEntry, atomicJson } = createRequire(import.meta.url)(loader);
     const source = new OfficialRuntimeSource(runtime, node);

@@ -2,6 +2,15 @@
 
 [简体中文](CHANGELOG.md) · English
 
+## 0.9.0-beta.1
+
+- Migrated the desktop UI and native session backend to Rust on Tauri 2. Both Windows x64 packages include DeepSeek Harness, ZCode, Kimi Code, OpenCode, and Codex CLI.
+- EntroRelay carries a chat across Harnesses inside the workspace. Model and Harness selections are independent, and full transcripts are stored separately from compacted resume context. Standalone history sync and its blueprint have been removed.
+- The shared API providers page offers 17 presets, custom providers, and import from standalone Harnesses. All five Harnesses can use saved API providers. Native account sign-in is scoped to its own Harness.
+- The model picker supports provider filters, search, and favorites. The composer shows Harness-specific permission modes and remembers them per chat. A selection takes effect before the next turn.
+- Usage statistics provide date, Harness, provider, and model filters, a trend chart, request details, and provider and model summaries. Missing measurements are left blank. The dashboard does not estimate billing costs.
+- Refined the reasoning control, composer focus, collapsible tool activity, accents, and sidebar controls. File and web preview annotations can be brought into the chat.
+
 ## 0.8.1-beta.1
 
 - Added the EntroRelay sync blueprint. Connect an entire Harness, a project, or a chat to the EntroTect workspace or a standalone Harness. Project and chat rules can override inherited connections.
