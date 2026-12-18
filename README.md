@@ -6,9 +6,9 @@
 
 EntroTect 是基于 Tauri 2 的 Windows 桌面应用。每条对话可以独立选择 Harness 和模型。内置引擎 EntroRelay 保存对话历史，并为工作台内选中的 Harness 准备续聊内容。
 
-当前版本 **0.9.0 Beta 1**，支持 **Windows x64**，提供简体中文和英文界面。
+当前版本 **0.9.2 Beta 1**，支持 **Windows x64**，提供简体中文和英文界面。
 
-[下载 Beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.0-beta.1) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
+[下载 Beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.2-beta.1) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
 ![EntroTect 0.9.0 Beta 1 的演示工作区，展示对话活动和文件预览](docs/images/workspace-0.9.0-beta.1.png)
 
@@ -20,6 +20,10 @@ EntroTect 是基于 Tauri 2 的 Windows 桌面应用。每条对话可以独立�
 - **查看执行过程**，展示 Harness 提供的工具调用、思考内容、斜杠命令、权限请求和运行状态。
 - **在侧栏查看结果**，浏览项目文件、图片、Git 差异，以及普通网页和 localhost 开发页面。文件引用支持行号定位。
 - **保留后台运行环境**，支持启动预热和本轮结束后复用进程，暂停通过 Harness 的原生取消能力处理。
+
+### Skills 和 MCP（开发版）
+
+在「设置与连接」打开 **Skills** 或 **MCP**。右键项目名选择「管理项目扩展」，可以只调整这个项目。详见[安装、分配与冲突处理](docs/extensions.md)。
 
 ## 支持的 Harness
 
@@ -48,6 +52,12 @@ Windows 发布包内置五种 Harness 的初始运行版本。
 本体安装包采用 Tauri 更新签名校验。该签名用于验证应用内更新，Windows 发布者证书签名尚未配置。
 
 ## EntroRelay 如何续聊
+
+在输入框上方的**上下文**里显示最近一次交接，也能从这里打开**分支、回退与合并**。默认保留磁盘文件。需要还原文件时，先预览差异，再逐个选择。旧对话只能恢复已有快照覆盖的轮次。
+
+- 在**设置 → 通用 → 上下文转换**选择摘要模型。历史超过窗口时，默认尝试来源模型，可能产生 API 费用。无法独立调用时自动在本地精简。
+- 项目内的模型可通过只读 MCP 搜索其他有效对话，包括压缩前的原文和工具输出。切换供应商时，有效附件会在下一轮随消息传递。请留意项目和附件中的敏感信息。
+- 使用输入框的 **+** 选择文件，也可粘贴图片。原件和有限范围内的项目文件版本会保存在本机资料目录。无法传递的附件会单独提示。
 
 本轮结束或暂停保存后，EntroRelay 从工作台的原生会话生成统一快照。选中另一个 Harness 时，EntroRelay 随即开始切换，优先复用已经保存到当前对话版本的会话。需要转换时，工作台会在目标会话准备完成后启用发送。
 

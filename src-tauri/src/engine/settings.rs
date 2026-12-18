@@ -88,6 +88,10 @@ pub struct Settings {
     pub show_token_speed: bool,
     #[serde(default = "enabled")]
     pub show_cache_hit_rate: bool,
+    #[serde(default)]
+    pub summary_model: String,
+    #[serde(default)]
+    pub context_windows: HashMap<String, u64>,
     pub quota_region: String,
     pub startup: Startup,
     #[serde(default, skip_serializing_if = "Option::is_none")]

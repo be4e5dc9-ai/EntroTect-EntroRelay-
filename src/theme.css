@@ -555,7 +555,7 @@ select option { color: var(--text); background: var(--surface); }
   :root { --sidebar-width: 222px; --inspector-width: 270px; }
 }
 @container (max-width: 525px) {
-  .active-harness > span:not(.official-brand) { display: none; }
+  .active-harness > span:not(.official-brand):not(.engine-icon) { display: none; }
   .control-select select { max-width: 132px; }
 }
 @container (max-width: 430px) {

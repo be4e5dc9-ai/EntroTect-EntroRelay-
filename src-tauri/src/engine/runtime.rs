@@ -33,6 +33,7 @@ pub enum Mode {
 
 #[derive(Clone)]
 pub struct Runtime {
+    pub(super) extensions: Arc<super::extensions::Library>,
     pub host: RuntimeHost,
     pub settings: Arc<Mutex<SettingsStore>>,
     pub(super) relay: Arc<Relay>,
@@ -41,6 +42,7 @@ pub struct Runtime {
 }
 
 pub struct Connection {
+    pub extension_stamp: String,
     pub rpc: Arc<Rpc>,
     pub agent: Option<Arc<Agent>>,
     pub location: PathBuf,
@@ -174,8 +176,11 @@ impl Runtime {
             })
         }))?;
         Ok(Self {
+            extensions: Arc::new(super::extensions::Library::new(
+                &settings.lock().unwrap().root,
+            )),
             host,
-            settings,
+            settings: settings.clone(),
             relay,
             codex_start: Arc::new(tokio::sync::Mutex::new(())),
             account_reads,
@@ -336,7 +341,7 @@ impl Runtime {
         self.settings.lock().unwrap().legacy_api(engine)
     }
 
-    async fn access(&self, engine: Harness, selection: &str) -> Result<Option<ApiAccess>> {
+    pub(super) async fn access(&self, engine: Harness, selection: &str) -> Result<Option<ApiAccess>> {
         let route = self.preferences().api_route(engine, selection);
         if let Some(route) = route {
             if let ApiRoute::Provider(id) = &route {
@@ -623,11 +628,26 @@ impl Runtime {
             None
         };
         let location = self.location(engine, selected);
-        let (command, api, account_home) = self
+        let (mut command, api, account_home) = self
             .agent_command(engine, workspace, &location, probe, selected)
             .await?;
         let settings = self.preferences();
         let config = settings.runtime_config(engine, selected);
+        let (servers, extension_stamp) = if probe {
+            (Vec::new(), String::new())
+        } else {
+            let extensions = self
+                .extensions
+                .effective(&settings, engine, file_path(workspace))?;
+            let servers = extensions.apply(
+                &self.root(),
+                &mut command,
+                engine,
+                file_path(workspace),
+                &location,
+            )?;
+            (servers, extensions.stamp)
+        };
         let (channel, _) = Rpc::start(self.host.clone(), command).await?;
         let ready = async {
             let client = Agent::initialize(
@@ -637,6 +657,7 @@ impl Runtime {
                     || settings.api_route(engine, selected).is_some(),
             )
             .await?;
+            *client.servers.lock().unwrap() = servers;
             if engine == Harness::Codex {
                 if let Some(api) = api
                     .filter(|api| api.base_url.trim_end_matches('/') == "https://api.openai.com/v1")
@@ -675,6 +696,7 @@ impl Runtime {
             });
         let connection = Arc::new(Connection {
             rpc: channel,
+            extension_stamp,
             agent: Some(agent),
             location,
             session: Mutex::new(None),
@@ -841,9 +863,20 @@ impl Runtime {
             }
             _ => bail!("当前执行器使用原生客户端连接"),
         }
+        let extension_stamp = if matches!(mode, Mode::Resident | Mode::Turn) {
+            let scope = field(chat, "workspace")?;
+            let extensions = self
+                .extensions
+                .effective(&self.preferences(), engine, scope)?;
+            extensions.apply(&self.root(), &mut command, engine, scope, &config.home)?;
+            extensions.stamp
+        } else {
+            String::new()
+        };
         let (rpc, receiver) = Rpc::start(self.host.clone(), command).await?;
         let connection = Arc::new(Connection {
             rpc,
+            extension_stamp,
             agent: None,
             location: native_root,
             session: Mutex::new(None),

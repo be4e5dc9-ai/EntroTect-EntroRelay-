@@ -497,7 +497,16 @@ pub fn prepare_account(
     } else {
         optional_file(&home.join("config.toml"))?
     };
-    if let Some(document) = document {
+    if let Some(mut document) = document {
+        // MCP is applied separately after account preparation. Never duplicate
+        // independent MCP tokens into the account or probe configuration.
+        if harness == Harness::Codex && document.contains("mcp_servers") {
+            let mut table = toml::from_str::<toml::Table>(&document)
+                .map_err(|_| anyhow!("无法读取 Codex 配置"))?;
+            if table.remove("mcp_servers").is_some() {
+                document = toml::to_string(&table)?;
+            }
+        }
         if optional_file(&path)?.as_deref() != Some(document.as_str()) {
             native::write_text(&path, &document)?;
         }

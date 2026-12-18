@@ -136,6 +136,19 @@ async fn desktop_call(app:tauri::AppHandle,state:tauri::State<'_,Backend>,method
    *previous=order.map(|n|(page.to_owned(),n));
    Ok(Value::Null)
   },
+  "workspace:editor"=>{
+   let workspace=PathBuf::from(p["workspace"].as_str().ok_or("无效的项目路径")?);
+   let path=p["path"].as_str().ok_or("无效的文件引用")?.to_owned();
+   tauri::async_runtime::spawn_blocking(move||{
+    let file=entrotect_core::native::preview_reference(&workspace,&path).map_err(|e|e.to_string())?;
+    if file.binary {return Err("请选择文本文件".to_owned());}
+    let editor=[("LOCALAPPDATA",r"Programs\Microsoft VS Code\Code.exe"),("ProgramFiles",r"Microsoft VS Code\Code.exe"),("SystemRoot",r"System32\notepad.exe")]
+      .into_iter().filter_map(|(key,name)|std::env::var_os(key).map(|dir|PathBuf::from(dir).join(name)))
+      .find(|path|path.is_absolute()&&path.is_file()).ok_or("找不到可用的编辑器")?;
+    Command::new(editor).arg(workspace.join(file.path)).spawn().map_err(|e|e.to_string())?;
+    Ok(Value::Null)
+   }).await.map_err(|e|e.to_string())?
+  },
   "workspace:read-reference"=>{
    let workspace=PathBuf::from(p["workspace"].as_str().ok_or("无效的项目路径")?);
    let path=p["reference"]["path"].as_str().ok_or("无效的文件引用")?.to_owned();
@@ -148,6 +161,7 @@ async fn desktop_call(app:tauri::AppHandle,state:tauri::State<'_,Backend>,method
     entrotect_core::native::files(&workspace,&relative).map(|list|json!(list))
    }else{entrotect_core::native::preview(&workspace,&relative).map(|file|json!(file))}).await.map_err(|e|e.to_string())?.map_err(|e|e.to_string())
   },
+  "dialog:zip"=>{let file=tauri::async_runtime::spawn_blocking(||rfd::FileDialog::new().add_filter("ZIP",&["zip"]).pick_file()).await.map_err(|e|e.to_string())?;Ok(json!(file))},
   "app:checkUpdate"=>Ok(app.state::<AppUpdater>().check(&app,true).await),
   "app:installUpdate"=>install_app_update(&app,&state).await,
   "settings:save"=>{
@@ -188,6 +202,11 @@ async fn desktop_call(app:tauri::AppHandle,state:tauri::State<'_,Backend>,method
 }
 struct WorkbenchWriter(tokio::sync::Mutex<Option<(String,u64)>>);
 fn main(){
+ if std::env::args().nth(1).as_deref()==Some("--extension-mcp"){
+  let ticket=std::env::args().nth(2).unwrap_or_default();
+  if engine::extension_worker(&ticket).is_err(){std::process::exit(1)}
+  return
+ }
  let mut context=tauri::generate_context!();
  // Independent data profiles need independent instance locks and WebView stores.
  // The default profile keeps the original application identifier.

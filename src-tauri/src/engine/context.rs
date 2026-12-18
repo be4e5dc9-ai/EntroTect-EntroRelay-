@@ -47,7 +47,10 @@ impl ContextStore {
 
     pub fn binding(&self, chat: &Value, harness: Harness) -> Option<Value> {
         let binding = &chat["bindings"][harness.id()];
-        if nonempty(&binding["sessionId"]).is_none() {
+        let empty_seed = harness.agent()
+            && binding["seed"]["policy"] == "bounded-v1"
+            && nonempty(&binding["seed"]["file"]).is_some();
+        if nonempty(&binding["sessionId"]).is_none() && !empty_seed {
             return None;
         }
         if harness.agent()
@@ -105,7 +108,7 @@ impl ContextStore {
             "updatedAt":chat["updatedAt"],"source":harness,"revision":chat["revision"]})
     }
 
-    fn save(
+    pub(super) fn save(
         &self,
         chat: &Value,
         session: &str,
@@ -113,10 +116,13 @@ impl ContextStore {
         archive: &[Value],
         retained: Option<&[Value]>,
     ) -> Result<Value> {
-        Ok(context::storage(
+        Ok(context::save_snapshot(
             &self.store.root,
-            &json!({"action":"save","id":chat["id"],
-            "session":Self::description(chat,session,harness),"archive":archive,"retained":retained,"exportedAt":timestamp()}),
+            field(chat, "id")?,
+            Self::description(chat, session, harness),
+            archive,
+            retained,
+            &json!(timestamp()),
         )?)
     }
 
@@ -143,10 +149,18 @@ impl ContextStore {
             {
                 bail!("{} 尚未保存可转译的对话内容", harness.label());
             }
+            chat["opaqueSummary"] = json!(history.opaque);
             let mut archive = history.archive;
-            let retained = history.retained;
+            let mut retained = history.retained;
             if binding["seed"]["file"].is_string() {
-                let source = self.call(chat, "views", &binding["seed"]["file"])?;
+                // Match exactly what was injected, including any shortened tool
+                // output. Old bindings used the full, unbounded resume view.
+                let view = if binding["seed"]["policy"] == "bounded-v1" {
+                    "agentViews"
+                } else {
+                    "views"
+                };
+                let mut source = self.call(chat, view, &binding["seed"]["file"])?;
                 let retained_source = if binding["seed"]["view"] == "archive" {
                     &source["archive"]
                 } else {
@@ -168,8 +182,25 @@ impl ContextStore {
                     .and_then(|entry| archive.iter().position(|item| std::ptr::eq(*entry, item)))
                     .map(|value| value + 1)
                     .unwrap_or(0);
-                let mut original = rows(&source["archive"]).to_vec();
-                original.extend_from_slice(&archive[boundary..]);
+                for (row, old) in retained
+                    .iter_mut()
+                    .zip(retained_source.as_array().into_iter().flatten())
+                {
+                    if row["callId"] == old["callId"]
+                        && row["text"] == old["text"]
+                        && row["output"] == old["output"]
+                    {
+                        for key in ["status", "turnStatus"] {
+                            if !old[key].is_null() {
+                                row[key] = old[key].clone();
+                            }
+                        }
+                    }
+                }
+                let Value::Array(mut original) = source["archive"].take() else {
+                    bail!("统一上下文缺少对话归档");
+                };
+                original.extend(archive.into_iter().skip(boundary));
                 archive = original;
             }
             reports = history
@@ -209,7 +240,7 @@ impl ContextStore {
         Ok(reports)
     }
 
-    async fn read_agent(
+    pub(super) async fn read_agent(
         &self,
         chat: &Value,
         harness: Harness,
@@ -296,20 +327,47 @@ impl ContextStore {
         }
         let id = field(chat, "id")?;
         let items = self.store.items(id)?;
-        let archive:Vec<_>=rows(&items).iter().filter_map(|item|{
-            let value=nonempty(&item["text"])?;
-            match text(&item["kind"]){
-                "user"|"assistant"=>Some(json!({"role":item["kind"],"text":value,"time":item["time"]})),
-                "reasoning"=>Some(json!({"kind":"reasoning","text":value,"time":item["time"]})),
-                "tool" if item["toolName"].is_string()&&item["status"]!="running"=>Some(json!({"kind":"tool","callId":item["id"],
-                    "name":item["toolName"],"arguments":nonempty(&item["input"]).unwrap_or("{}"),"output":value,"time":item["time"]})),
-                _=>None,
+        let convert = |item: &Value| {
+            let value = nonempty(&item["text"])?;
+            match text(&item["kind"]) {
+                "user" | "assistant" => {
+                    Some(json!({"role":item["kind"],"text":value,"time":item["time"]}))
+                }
+                "reasoning" => Some(json!({"kind":"reasoning","text":value,"time":item["time"]})),
+                "tool" if item["toolName"].is_string() && item["status"] != "running" => {
+                    Some(json!({"kind":"tool","callId":item["id"],
+                    "name":item["toolName"],"arguments":nonempty(&item["input"]).unwrap_or("{}"),"output":value,"status":item["status"],"time":item["time"]}))
+                }
+                _ => None,
             }
-        }).collect();
+        };
+        let archive: Vec<_> = rows(&items).iter().filter_map(convert).collect();
+        let mut retained = Vec::new();
+        for item in rows(&items)
+            .iter()
+            .skip(chat["historyStart"].as_u64().unwrap_or_default() as usize)
+        {
+            if item["kind"] == "command"
+                && !matches!(text(&item["status"]), "failed" | "error" | "cancelled")
+            {
+                match text(&item["commandName"]).trim_start_matches('/') {
+                    "clear" | "reset" | "new" => retained.clear(),
+                    "undo" | "rewind" => retained.truncate(
+                        retained
+                            .iter()
+                            .rposition(|v: &Value| v["role"] == "user")
+                            .unwrap_or(0),
+                    ),
+                    _ => (),
+                }
+            } else if item["hidden"] != true && item["revoked"] != true {
+                retained.extend(convert(item))
+            }
+        }
         if !archive.iter().any(|item| item["role"].is_string()) {
             bail!("工作台中没有这条旧对话的本地上下文");
         }
-        chat["canonicalPath"] = self.save(chat, id, harness, &archive, None)?;
+        chat["canonicalPath"] = self.save(chat, id, harness, &archive, Some(&retained))?;
         chat["canonicalRevision"] = chat["revision"].clone();
         chat["lastSyncAt"] = json!(now_ms());
         Ok(())
@@ -406,11 +464,15 @@ impl ContextStore {
                 session
             }
             engine => {
-                let entries = context::storage(
-                    &self.store.root,
-                    &json!({"action":"entries","id":chat["id"],"file":file,"view":"resume"}),
-                )?;
+                let entries = self.call(chat, "agentEntries", &chat["canonicalPath"])?;
                 let location = self.runtime.location(engine, text(&chat["modelId"]));
+                // An empty resume window (after a clear or a local command) can
+                // still have an archive. Let the first turn open the native
+                // session and merge into that archive from entry zero.
+                if rows(&entries).is_empty() {
+                    return Ok(json!({"revision":chat["revision"],"location":location,
+                        "seed":{"file":file,"view":"resume","policy":"bounded-v1"}}));
+                }
                 let title = field(chat, "title")?;
                 let selected = text(&chat["modelId"]);
                 match engine {
@@ -454,14 +516,17 @@ impl ContextStore {
         let mut binding = json!({"sessionId":session,"revision":chat["revision"]});
         if target.agent() {
             binding["location"] = json!(self.runtime.location(target, text(&chat["modelId"])));
-            binding["seed"] = json!({"file":file,"view":"resume"});
+            binding["seed"] = json!({"file":file,"view":"resume","policy":"bounded-v1"});
         }
         Ok(binding)
     }
 
     pub async fn verify(&self, chat: &Value, harness: Harness) -> Result<()> {
         let binding = self.binding(chat, harness).context("缺少原生会话绑定")?;
-        let id = field(&binding, "sessionId")?;
+        let Some(id) = nonempty(&binding["sessionId"]) else {
+            // A deferred seed has no native session to resume yet.
+            return Ok(());
+        };
         let workspace = field(chat, "workspace")?;
         let (connection, _) = if harness.agent() {
             let connection = self

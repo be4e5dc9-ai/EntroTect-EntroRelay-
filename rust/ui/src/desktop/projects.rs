@@ -348,6 +348,13 @@ fn Management(ui: Ui, menu: RwSignal<String>) -> impl IntoView {
     view! {
         <super::dialogs::WorkDialog ui title="管理项目或对话" close=Callback::new(move |_|menu.set(String::new()))>
             <div class="jump-results">
+                {project.then(||view!{<button on:click=move |_|{
+                    let target=id.get_value();
+                    let key=target.trim_start_matches("project:");
+                    let path=ui.boot.with_untracked(|boot|items(&boot["projects"]).iter().map(txt).find(|p|project_key(p)==key).map(str::to_owned))
+                        .or_else(||ui.chats.with_untracked(|list|list.iter().map(|v|txt(&v["workspace"])).find(|p|project_key(p)==key).map(str::to_owned)));
+                    if let Some(path)=path{ui.extension_project.set(path);menu.set(String::new());ui.settings.set("skills".into());}
+                }>{icon("layers")}{move ||ui.lang.t("管理项目扩展")}</button>})}
                 <button on:click=move |_|{
                     let id=id.get_value();
                     ui.update_board(|board|if board.pins.contains(&id){board.pins.retain(|pin|pin!=&id);}else{board.pins.push(id);});

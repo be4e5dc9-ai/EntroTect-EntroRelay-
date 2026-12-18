@@ -180,7 +180,10 @@ fn entries(rows: &[&Value], resume: bool, created_at: u64) -> Vec<Value> {
         let data = &row["data"];
         let message = body(data);
         match row["type"].as_str() {
-            Some("user/message") => result.extend(user(message, resume, time)),
+            Some("user/message") => {
+                tools.clear();
+                result.extend(user(message, resume, time));
+            }
             Some("agent/inbox/spliced") if !resume => {
                 for inserted in data["inserted"].as_array().into_iter().flatten() {
                     if !inserted["id"]
@@ -232,6 +235,9 @@ fn entries(rows: &[&Value], resume: bool, created_at: u64) -> Vec<Value> {
                 if let Some(index) = id.and_then(|id| tools.get(id)) {
                     let item = &mut result[*index];
                     let text = text_blocks(&message["content"], "text");
+                    if message["isError"] == true {
+                        item["status"] = json!("error");
+                    }
                     let prior = item["output"].as_str().filter(|s| !s.is_empty());
                     item["output"] = json!(match prior {
                         Some(prior) if text.is_empty() => prior.to_owned(),
@@ -395,7 +401,7 @@ impl Log<'_> {
                     .unwrap_or(time);
                 surface.push(self.add("tool/result", json!({"turn":1,"step":1,"message":{
                     "id":Uuid::new_v4().to_string(),"role":"tool","source":{"kind":"tool","callId":cid},
-                    "toolCallId":cid,"isError":false,"content":[{"type":"text","text":entry["output"]}]
+                    "toolCallId":cid,"isError":matches!(entry["status"].as_str(),Some("error"|"failed"|"cancelled"|"interrupted")),"content":[{"type":"text","text":entry["output"]}]
                 }}), end, json!({"surfaceOp":"append"})));
             }
         }

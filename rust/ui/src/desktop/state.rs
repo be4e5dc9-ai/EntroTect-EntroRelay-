@@ -125,6 +125,7 @@ pub struct Ui {
     pub switch_target: RwSignal<String>,
     pub error: RwSignal<String>,
     pub settings: RwSignal<String>,
+    pub extension_project: RwSignal<String>,
     pub left: RwSignal<bool>,
     pub right: RwSignal<bool>,
     pub preview: RwSignal<Value>,
@@ -168,6 +169,7 @@ impl Ui {
             switch_target: RwSignal::new(String::new()),
             error: RwSignal::new(String::new()),
             settings: RwSignal::new(String::new()),
+            extension_project: RwSignal::new(String::new()),
             left: RwSignal::new(true),
             right: RwSignal::new(false),
             preview: RwSignal::new(Value::Null),
@@ -488,7 +490,7 @@ impl Ui {
             let draft = board.drafts.entry(scope.clone()).or_default();
             callback(draft);
             draft.submission = uuid();
-            if draft.text.is_empty() && draft.notes.is_empty() {
+            if draft.text.is_empty() && draft.notes.is_empty() && !draft.extra.contains_key("attachments") {
                 board.drafts.remove(&scope);
             }
         });
@@ -515,7 +517,7 @@ impl Ui {
             return;
         }
         let draft = self.draft();
-        if (draft.text.trim().is_empty() && draft.notes.is_empty()) || draft.text.trim() == "/" {
+        if (draft.text.trim().is_empty() && draft.notes.is_empty() && !draft.extra.contains_key("attachments")) || draft.text.trim() == "/" {
             return;
         }
         self.pending.set(true);
@@ -584,7 +586,7 @@ impl Ui {
                 self.follow.set(true);
                 call(
                     "conversation:send",
-                    json!({"id":id,"text":input,"submission":submission}),
+                    json!({"id":id,"text":if input.is_empty() {self.lang.t("请查看附件")}else{input},"submission":submission,"attachments":draft.extra.get("attachments")}),
                 )
                 .await?;
                 self.update_board(|board| {

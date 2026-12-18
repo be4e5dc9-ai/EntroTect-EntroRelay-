@@ -1,5 +1,6 @@
 mod bridge;
 mod chat;
+mod timeline;
 mod dialogs;
 mod i18n;
 mod inspector;
@@ -329,6 +330,11 @@ fn icon(kind: &'static str) -> impl IntoView {
         "home" => "m3 11 9-8 9 8v9h-6v-6H9v6H3z",
         "folder" => "M3 5h6l2 2h10v12H3z",
         "folder-open" => "M3 18V5h6l2 2h9v4m-17 7h16l3-8H6z",
+        "forward" => "M5 12h14m-6-6 6 6-6 6",
+        "fold-all" => "M4 14V4h10M8 8h12v12H8zm3 6h6",
+        "hide-list" => "M3 4h18v16H3zM3 10h18m-12 6 3-3 3 3",
+        "show-list" => "M3 4h18v16H3zM3 10h18m-12 3 3 3 3-3",
+        "expand" => "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6",
         "folder-plus" => "M3 5h6l2 2h10v12H3zM12 10v6m-3-3h6",
         "settings" => "M4 7h3m4 0h9M4 17h9m4 0h3M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
         "edit" => "M3 17v4h4L20 8l-4-4zM13 7l4 4", "dot" => "M12 12h.01",

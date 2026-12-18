@@ -53,8 +53,73 @@ test('project sidebar browses real files and staged and unstaged Git changes',as
   await expect(preview.locator('.source-lines')).toContainText('current version');
   const files=panel.getByRole('tabpanel',{name:'项目文件'});
   await expect(files.getByTitle('src/index.ts',{exact:true})).toBeVisible();
+  // Exercise the stacked layout retained for smaller screens.
+  await page.setViewportSize({width:1120,height:850});
+  const divider = panel.getByRole('separator', { name: '调整预览高度' });
+  await divider.dblclick();
+  await expect(divider).toHaveAttribute('aria-valuenow', '42');
+  const height = async () => (await preview.boundingBox())!.height;
+  const originalHeight = await height();
+  await divider.press('ArrowUp');
+  await expect.poll(height).toBeGreaterThan(originalHeight);
+  const split = (await divider.boundingBox())!;
+  await page.mouse.move(split.x + 40, split.y + split.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(split.x + 40, split.y + 90, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(height).toBeLessThan(originalHeight);
+  await divider.dblclick();
+  await expect(divider).toHaveAttribute('aria-valuenow', '42');
+  await preview.getByTitle('隐藏列表').click();
+  await expect(files).toBeHidden();
+  await expect.poll(height).toBeGreaterThan(originalHeight);
+  await preview.getByTitle('显示列表').click();
+  await expect(files.getByTitle('src/index.ts',{exact:true})).toBeVisible();
+  await preview.getByTitle('查看文件改动').click();
+  const savedDiff = panel.getByRole('region', { name: '更改预览' });
+  const changes = panel.getByRole('tabpanel', { name: 'Git 改动' });
+  await expect(savedDiff.locator('.diff-add')).toHaveCount(2);
+  const staged = savedDiff.locator('.diff-block').first();
+  await expect(staged.locator('.diff-plus')).toHaveText('+1');
+  await expect(staged.locator('.diff-minus')).toHaveText('−1');
+  const metadata = staged.locator('.diff-meta').first();
+  await expect(metadata).toBeHidden();
+  await staged.getByTitle('Git 差异文件头').click();
+  await expect(metadata).toBeVisible();
+  await staged.getByTitle('Git 差异文件头').click();
+  await expect(metadata).toBeHidden();
+  await writeFile(file, 'export const message = "external version";\n');
+  await panel.getByTitle('刷新项目', { exact: true }).click();
+  await expect(savedDiff.locator('.diff-add').last()).toContainText('external version');
+  await panel.getByRole('tab', { name: '文件', exact: true }).click();
+  await expect(preview.locator('.source-lines')).toContainText('external version');
+  await writeFile(file, 'export const message = "current version";\n');
+  await panel.getByTitle('刷新项目', { exact: true }).click();
+  await expect(preview.locator('.source-lines')).toContainText('current version');
+  await panel.getByRole('tab', { name: '改动', exact: true }).click();
+  await expect(savedDiff.locator('.diff-add').last()).toContainText('current version');
+  await changes.getByRole('checkbox', { name: '只看待审阅' }).check();
+  await panel.getByRole('button', { name: '已审阅并看下一个' }).click();
+  await expect(changes.locator('.review-progress')).toContainText('已审阅 1 / 3');
+  await expect(changes.getByTitle('src/index.ts', { exact: true })).toHaveCount(0);
+  await expect(savedDiff.locator('header strong')).not.toHaveText('index.ts');
+  await changes.getByRole('checkbox', { name: '只看待审阅' }).uncheck();
+  await changes.getByTitle('src/index.ts', { exact: true }).click();
+  await panel.getByRole('button', { name: '标记为未审阅' }).click();
+  await expect(changes.locator('.review-progress')).toContainText('已审阅 0 / 3');
+  await savedDiff.getByTitle('查看源文件').click();
+  await expect(preview).toBeVisible();
+  const query = panel.getByRole('textbox', { name: '搜索文件' });
+  await query.fill('index.ts');
+  await expect(files.locator('.file-results button')).toHaveCount(1);
+  await query.press('Escape');
+  await expect(query).toHaveValue('');
+  await expect(files.getByTitle('src/index.ts', { exact: true })).toBeVisible();
+  await panel.getByTitle('折叠所有文件夹').click();
+  await expect(files.getByTitle('src/index.ts', { exact: true })).toHaveCount(0);
+  await files.getByRole('button', { name: 'src', exact: true }).click();
   await page.screenshot({path:'.local/screenshots/sidebar-file-content.png'});
-  await panel.getByTitle('展开文件预览',{exact:true}).click();
+  await preview.getByTitle('展开文件预览',{exact:true}).click();
   const expanded=page.getByRole('dialog',{name:'文件预览',exact:true});await expect(expanded.locator('.source-lines')).toContainText('current version');
   await page.keyboard.press('Escape');await expect(expanded).toBeHidden();await expect(preview).toBeVisible();
   await panel.getByTitle('返回文件列表',{exact:true}).click();await expect(preview).toBeHidden();
@@ -62,7 +127,6 @@ test('project sidebar browses real files and staged and unstaged Git changes',as
   const image=preview.getByRole('img',{name:'preview.png'});
   await expect.poll(()=>image.evaluate(element=>(element as HTMLImageElement).naturalWidth)).toBe(1);
   await panel.getByRole('tab',{name:/改动/}).click();
-  const changes=panel.getByRole('tabpanel',{name:'Git 改动'});
   await expect(changes.getByTitle('src/new file.ts',{exact:true})).toBeVisible();
   await panel.screenshot({path:'.local/screenshots/project-changes-panel.png'});
   await changes.getByTitle('src/index.ts',{exact:true}).click();
@@ -81,7 +145,7 @@ test('project sidebar browses real files and staged and unstaged Git changes',as
   await expect(diff.locator('.diff-add')).toContainText('+export const added = true;');
   await page.keyboard.press('Escape');
   await writeFile(path.join(workspace,'extra.txt'),'new external file\n');await panel.getByTitle('刷新项目',{exact:true}).click();
-  await expect(panel.getByTitle('extra.txt',{exact:true})).toBeVisible();
+  await expect(changes.getByTitle('extra.txt',{exact:true})).toBeVisible();
   await page.setViewportSize({width:1000,height:700});
   const route=await page.locator('.composer-route').boundingBox();
   const actions=await page.locator('.composer-actions').boundingBox();
@@ -145,10 +209,9 @@ test('conversation links open files at their cited lines and browse websites in 
     await page.getByRole('link', { name: '绝对路径' }).click();
     await expect(preview.locator('.source-selection')).toHaveText('// Line 123');
     await preview.locator('.source-code').evaluate(code => {
-      const first = code.firstChild!;
       const range = document.createRange();
-      range.setStart(first, '// Line 1\n'.length);
-      range.setEnd(first, '// Line 1\n// Line 2\n// Line 3\n'.length);
+      range.setStartBefore(code.querySelector('[data-line="2"]')!);
+      range.setEndAfter(code.querySelector('[data-line="3"]')!);
       window.getSelection()!.removeAllRanges();
       window.getSelection()!.addRange(range);
       code.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
@@ -235,4 +298,71 @@ test('conversation links open files at their cited lines and browse websites in 
     await desktop?.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+test('reader opens conversation and tool files in reusable tabs beside the project tree', async () => {
+  const root = path.resolve('.local', 'reader-' + randomUUID());
+  const workspace = path.join(root, 'sample'), data = path.join(root, 'profile');
+  await mkdir(path.join(workspace, 'src'), { recursive: true });
+  const css = Array.from({length: 180}, (_, i) =>
+    '.row-' + i + ' { display: grid; gap: 12px; background: var(--surface); }');
+  css[0] = '<img src=x onerror="alert(1)">';
+  await writeFile(path.join(workspace, 'src/project.css'), css.join('\n'));
+  await writeFile(path.join(workspace, 'src/layout.rs'), 'pub fn render() {}\n');
+  const id = randomUUID(), store = new Store(data), time = Date.now();
+  await store.save({ id, title: '查看布局', workspace, harness: 'deepseek', createdAt: time, updatedAt: time, revision: 0, state: 'idle', bindings: {} });
+  await store.replaceItems(id, [
+    {id:'tool', kind:'tool', time, harness:'deepseek', toolName:'read_file', status:'done', text:'已读取', files:[{action:'read',path:'src/layout.rs'}]},
+    {id:'reply', kind:'assistant', time, harness:'deepseek', text:'[project.css](src/project.css#L137-L138)'},
+  ]);
+  await atomicJson(path.join(data, 'settings.json'), {defaultWorkspace:workspace, startup:{followLast:false,additional:[]}});
+  const app = await launchTauri({...process.env, ENTROTECT_DATA_DIR:data});
+  try {
+    const page = await app.firstWindow();
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.setViewportSize({width:1720,height:940});
+    await page.getByRole('button',{name:'查看布局',exact:true}).click();
+    const link = page.getByRole('link',{name:'project.css'});
+    await link.click();
+    const panel = page.getByRole('complementary',{name:'项目侧栏'});
+    const tabs = panel.getByRole('tablist',{name:'已打开的文件'});
+    const viewer = panel.getByRole('region',{name:'文件预览'});
+    const content = viewer.locator('.file-viewer-content');
+    const tree = panel.getByRole('tabpanel',{name:'项目文件'});
+    await expect(viewer.locator('.source-selection')).toContainText('.row-136');
+    await expect(viewer.locator('.tok-selector').first()).toHaveText('.row-1');
+    await expect(viewer.locator('.source-code img')).toHaveCount(0);
+    await expect(tree.getByTitle('src/project.css')).toBeVisible();
+    await expect.poll(async()=> (await tree.boundingBox())!.x - (await viewer.boundingBox())!.x).toBeGreaterThan(400);
+    await expect.poll(()=>content.evaluate(el=>el.scrollTop)).toBeGreaterThan(1000);
+    await content.evaluate(el=>el.scrollTop=0);
+    await link.click();
+    await expect.poll(()=>content.evaluate(el=>el.scrollTop)).toBeGreaterThan(1000);
+    await expect(tabs.getByRole('tab')).toHaveCount(1);
+    await content.evaluate(el=>el.scrollTop=522);
+    const top = await content.evaluate(el=>el.scrollTop);
+    expect(Math.abs(top-522)).toBeLessThan(1);
+    await page.locator('button.activity-file',{hasText:'layout.rs'}).click();
+    await expect(tabs.getByRole('tab')).toHaveCount(2);
+    await expect(viewer.locator('.source-code')).toContainText('fn render');
+    await tabs.getByRole('tab',{name:'project.css'}).click();
+    await expect.poll(()=>content.evaluate(el=>Math.abs(el.scrollTop-522))).toBeLessThan(1);
+    await content.locator('.source-code').evaluate(code=>{
+      const range=document.createRange();
+      range.setStartBefore(code.querySelector('[data-line="26"]')!);
+      range.setEndAfter(code.querySelector('[data-line="27"]')!);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      code.dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));
+    });
+    await expect(viewer.getByRole('button',{name:'引用第 26–27 行'})).toBeVisible();
+    await page.screenshot({path:'.local/screenshots/sidebar-reader.png'});
+    await tabs.getByTitle('关闭 project.css').click();
+    await expect(viewer.locator('.source-code')).toContainText('fn render');
+    await panel.getByTitle('打开其他文件').click();
+    await expect(panel.getByRole('textbox',{name:'搜索文件'})).toBeFocused();
+    await tabs.getByTitle('关闭 layout.rs').click();
+    await expect(viewer).toBeHidden();
+    await expect(tabs).toHaveCount(0);
+  } finally { await app.close(); }
 });

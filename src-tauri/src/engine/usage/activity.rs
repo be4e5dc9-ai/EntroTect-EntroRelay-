@@ -87,6 +87,7 @@ fn read_log(file: &Path) -> Result<Vec<Request>> {
         let line = line?;
         // Most lines in this file contain transcripts or tool events.
         if ![
+            "summary-usage",
             "usage-route",
             "model-usage",
             "assistant/message",
@@ -139,6 +140,10 @@ fn read_log(file: &Path) -> Result<Vec<Request>> {
                 });
             }
         };
+        if row["kind"] == "summary-usage" {
+            record("summary".into(), &row, &row["time"]);
+            continue;
+        }
         match harness {
             Harness::Deepseek
                 if frame["method"] == "session.event"

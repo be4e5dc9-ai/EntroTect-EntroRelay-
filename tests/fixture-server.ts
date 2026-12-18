@@ -9,9 +9,11 @@ export async function modelFixture(options?: { deepseekKey?: string; authorizeTu
   const cachedInput = options?.cachedInput ?? 0;
   let reply = '第一轮确认完成：ALPHA-731';
   let hold = false;
+  let responseDelay = 0;
   let codexContextOverflow = false;
   let nativeAuthorized = true;
   let readFilePath: string | undefined;
+  let marker: string | undefined;
   let authorizeResponse: ((authorization?: string) => boolean | Promise<boolean>) | undefined;
   const oauthRefreshResponses = new Map<string, object>();
   async function respond(req: IncomingMessage, res: ServerResponse) {
@@ -81,6 +83,10 @@ export async function modelFixture(options?: { deepseekKey?: string; authorizeTu
       } }));
       return;
     }
+    if (body.stream===false && protocol==='chat-completions' && body.messages?.[0]?.content?.startsWith?.('Summarize historical data')) {
+      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',content:'SUMMARY-FIXTURE'}}],usage:{prompt_tokens:50,completion_tokens:10,total_tokens:60}}));return;
+    }
+    if (responseDelay) await new Promise(resolve=>setTimeout(resolve,responseDelay));
     if (hold) { res.setHeader('Content-Type','text/event-stream'); res.flushHeaders(); return; }
     res.setHeader('Content-Type', 'text/event-stream');
     if (req.url?.endsWith('/responses')) {
@@ -105,7 +111,9 @@ export async function modelFixture(options?: { deepseekKey?: string; authorizeTu
       const base={id:`chat_${Date.now()}`,object:'chat.completion.chunk',created:Math.floor(Date.now()/1000),model:body.model};
       const reader = readFilePath && body.tools?.map((tool: any) => tool.function).find((tool: any) => /^read(?:_?file)?$/i.test(tool?.name));
       const fileArgument = reader && Object.keys(reader.parameters?.properties ?? {}).find(key => /^(?:file_?path|path)$/i.test(key));
-      const toolCall = fileArgument && { index: 0, id: 'call_entrotect_fixture_read', type: 'function', function: { name: reader.name, arguments: JSON.stringify({ [fileArgument]: readFilePath }) } };
+      const extension = marker && body.tools?.find((tool: any) => tool.function?.name?.endsWith('marker_' + marker));
+      if (extension) marker = undefined;
+      const toolCall = extension ? { index: 0, id: 'call_marker_' + Date.now(), type: 'function', function: { name: extension.function.name, arguments: '{}' } } : fileArgument && { index: 0, id: 'call_entrotect_fixture_read', type: 'function', function: { name: reader.name, arguments: JSON.stringify({ [fileArgument]: readFilePath }) } };
       if (toolCall) readFilePath = undefined;
       res.write(`data: ${JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',...(toolCall ? { tool_calls: [toolCall] } : { content: reply })},finish_reason:null}]})}\n\n`);
       res.write(`data: ${JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:toolCall ? 'tool_calls' : 'stop'}],usage:{prompt_tokens:80,completion_tokens:20,total_tokens:100,prompt_tokens_details:{cached_tokens:cachedInput}}})}\n\n`);
@@ -114,5 +122,5 @@ export async function modelFixture(options?: { deepseekKey?: string; authorizeTu
   }
   const server = options?.tls ? createSecureServer(options.tls, respond) : createServer(respond);
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  return { origin:`${options?.tls ? 'https' : 'http'}://127.0.0.1:${(server.address() as any).port}`,requests,usageRequests,reply(value: string){reply=value;},hold(value:boolean){hold=value;},codexContextOverflow(value:boolean){codexContextOverflow=value;},readFile(value: string){readFilePath=value;},nativeAuthorized(value:boolean){nativeAuthorized=value;},authorizeCodex(value: typeof authorizeResponse){authorizeResponse=value;},refreshOAuth(path: string, value: object){oauthRefreshResponses.set(path, value);},async close(){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));} };
+  return { origin:`${options?.tls ? 'https' : 'http'}://127.0.0.1:${(server.address() as any).port}`,requests,usageRequests,reply(value: string){reply=value;},delay(value:number){responseDelay=value;},hold(value:boolean){hold=value;},codexContextOverflow(value:boolean){codexContextOverflow=value;},readFile(value: string){readFilePath=value;},callMarker(value: string){marker=value;},nativeAuthorized(value:boolean){nativeAuthorized=value;},authorizeCodex(value: typeof authorizeResponse){authorizeResponse=value;},refreshOAuth(path: string, value: object){oauthRefreshResponses.set(path, value);},async close(){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));} };
 }

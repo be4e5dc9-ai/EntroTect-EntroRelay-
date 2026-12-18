@@ -2,7 +2,13 @@ mod agent;
 mod common;
 mod context;
 mod credentials;
+mod extensions;
+pub(crate) use extensions::worker as extension_worker;
+mod attachments;
+mod branches;
+mod handoff;
 mod history;
+mod library;
 mod permissions;
 mod projection;
 mod relay;
@@ -61,6 +67,7 @@ struct Operations {
 }
 
 struct Resident {
+    chat: Value,
     engine: Harness,
     key: Value,
     connection: OnceCell<Arc<Connection>>,
@@ -274,11 +281,17 @@ impl Engine {
         prewarming: bool,
     ) -> Result<Arc<Connection>> {
         let id = field(chat, "id")?;
+        let ext = self.runtime().extensions.effective(
+            &self.runtime().preferences(),
+            harness,
+            field(chat, "workspace")?,
+        )?;
         let key = json!([
             harness,
             project_key(field(chat, "workspace")?),
             self.runtime().configuration(chat, harness),
-            text(&chat["modelId"])
+            text(&chat["modelId"]),
+            ext.stamp
         ]);
         let (slot, previous) = {
             let mut entries = self.residents.lock().await;
@@ -290,6 +303,7 @@ impl Engine {
                 (active.clone(), None)
             } else {
                 let slot = Arc::new(Resident {
+                    chat: chat.clone(),
                     engine: harness,
                     key,
                     connection: OnceCell::new(),
@@ -520,6 +534,9 @@ impl Engine {
         let _reserved = self.reservation(id, Work::Edit)?;
         let original = self.store().get(id)?;
         let mut chat = original.clone();
+        if chat["uncertain"] == true {
+            bail!("上次任务的执行结果未知，请在上下文中核对后继续。")
+        }
         let current = Harness::parse(&chat["harness"])?;
         let target = target.unwrap_or(current);
         let switching = target != current;
@@ -563,12 +580,34 @@ impl Engine {
         let moving_session = switching
             || self.runtime().location(current, text(&original["modelId"]))
                 != self.runtime().location(target, text(&chat["modelId"]));
-        let needs_seed = moving_session
-            && revision > 0
-            && self
-                .context
-                .binding(&chat, target)
-                .is_none_or(|row| row["revision"] != chat["revision"]);
+        let mut destination = chat.clone();
+        destination["harness"] = json!(target);
+        let used = original["contextUsage"]["usedTokens"]
+            .as_u64()
+            .unwrap_or_default()
+            .max(
+                original["bindings"][target.id()]["estimate"]
+                    .as_u64()
+                    .unwrap_or_default(),
+            );
+        // An unknown window gets a conservative default. A smaller default alone
+        // is not evidence that a healthy live session needs rebuilding.
+        let window_shrank = self.window(&destination) < self.window(&original)
+            && (used > self.allowance(&destination, "")? as u64
+                || self
+                    .runtime()
+                    .preferences()
+                    .context_windows
+                    .contains_key(text(&destination["modelId"])));
+        let needs_seed = revision > 0
+            && ((moving_session
+                && self
+                    .context
+                    .binding(&chat, target)
+                    .is_none_or(|row| row["revision"] != chat["revision"]))
+                || window_shrank
+                || chat["rebuild"] == true);
+        let moving_session = moving_session || needs_seed;
         if switching {
             let mut progress = original.clone();
             progress["state"] = json!("syncing");
@@ -594,17 +633,40 @@ impl Engine {
                 chat["workspaceMissing"] = json!(false);
                 chat["bindings"] = json!({});
             }
-            if needs_seed {
-                let binding = self.context.seed(&chat, target).await?;
-                chat["bindings"][target.id()] = binding;
-                self.context.verify(&chat, target).await?;
+            // Changing provider can move the runtime while preserving the same
+            // DeepSeek session. Its SDK grants only one writer, including resume
+            // probes. Finish the source snapshot before giving up this handle.
+            if !switching && (moving_session || relocating || target == Harness::Zcode) {
+                self.release(id).await?;
             }
-            if moving_session || relocating || target == Harness::Zcode {
+            if needs_seed {
+                chat.as_object_mut().unwrap().remove("rebuild");
+                self.handoff(&mut chat, &original, target, "", false)
+                    .await?;
+            } else if moving_session && revision > 0 && !relocating {
+                chat["handoff"] = json!({"mode":"resume","target":target,"revision":revision});
+                if let Err(error) = self.context.verify(&chat, target).await {
+                    if !handoff::missing(&error) {
+                        return Err(error);
+                    }
+                    self.handoff(&mut chat, &original, target, "", true).await?;
+                }
+            }
+            if switching {
                 self.release(id).await?;
             }
             if !switching && !relocating && target == Harness::Zcode {
                 if let Some(id) = nonempty(&chat["bindings"]["zcode"]["sessionId"]) {
                     self.context.configure_zcode(&chat, id)?;
+                }
+            }
+            if !needs_seed && chat["modelId"] != original["modelId"] {
+                let delivered = rows(&chat["bindings"][target.id()]["delivered"]);
+                if rows(&chat["activeAttachments"])
+                    .iter()
+                    .any(|item| !delivered.contains(&item["hash"]))
+                {
+                    chat["bindings"][target.id()]["replayAttachments"] = json!(true);
                 }
             }
             chat.as_object_mut().unwrap().remove("contextUsage");
@@ -799,6 +861,7 @@ impl Engine {
                     "health":health,"dataDir":self.store().root,"approvals":approvals,"reasoning":reasoning,"startupRoute":self.startup_route()}),
                 )
             }
+            "extensions" => self.extension_action(p).await,
             "app:updatePreference" => Ok(json!(self.runtime().preferences().auto_app_update)),
             "app:shutdownForUpdate" | "shutdown" => {
                 self.shutdown(method == "app:shutdownForUpdate").await
@@ -867,9 +930,21 @@ impl Engine {
                 let id = id()?;
                 Ok(json!({"conversation":self.store().get(id)?,"items":self.store().items(id)?}))
             }
+            "conversation:timeline"
+            | "conversation:preview"
+            | "conversation:apply"
+            | "conversation:acknowledge" => self.timeline(method, &p).await,
+            "attachment:pick" | "attachment:add" => {
+                self.add_files(&p, method == "attachment:pick").await
+            }
             "conversation:send" => {
-                self.send(id()?, field(&p, "text")?, nonempty(&p["submission"]))
-                    .await
+                self.send(
+                    id()?,
+                    field(&p, "text")?,
+                    nonempty(&p["submission"]),
+                    &p["attachments"],
+                )
+                .await
             }
             "conversation:stop" => self.stop(id()?).await,
             "conversation:switch" => self.switch(id()?, Some(engine()?), None, None).await,
@@ -950,7 +1025,7 @@ impl Engine {
                 self.workspace.cancel(field(&p, "ticket")?);
                 Ok(Value::Null)
             }
-            "workspace:git" => self.workspace.status(field(&p, "workspace")?).await,
+            "workspace:git" => self.workspace.overview(field(&p, "workspace")?).await,
             "workspace:diff" => {
                 self.workspace
                     .diff(field(&p, "workspace")?, field(&p, "path")?)

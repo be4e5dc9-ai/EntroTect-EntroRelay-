@@ -8,17 +8,27 @@ use super::{
 use entrotect_core::{project_key, Annotation};
 use leptos::{html, prelude::*, task::spawn_local};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 use wasm_bindgen::{closure::Closure, JsCast};
 use web_sys::{MutationObserver, MutationObserverInit, ResizeObserver};
+mod source;
 
 #[derive(Clone, PartialEq)]
 struct ViewFile {
     kind: &'static str,
+    revision: u64,
+    restore: Option<(i32, i32)>,
     data: Value,
     target: Value,
     selection: Option<(usize, usize)>,
+}
+
+#[derive(Clone)]
+struct FileTab {
+    path: String,
+    target: Value,
+    scroll: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +41,11 @@ struct Panel {
     error: RwSignal<String>,
     revision: RwSignal<u64>,
     open: RwSignal<Option<ViewFile>>,
+    files: RwSignal<Vec<FileTab>>,
+    diff: RwSignal<Option<ViewFile>>,
+    focused: RwSignal<bool>,
+    preview_percent: RwSignal<i32>,
+    folders: RwSignal<HashSet<String>>,
     expanded: RwSignal<bool>,
     versions: RwSignal<Value>,
     only_open: RwSignal<bool>,
@@ -54,6 +69,20 @@ impl Panel {
             error: RwSignal::new(String::new()),
             revision: RwSignal::new(0),
             open: RwSignal::new(None),
+            files: RwSignal::new(Vec::new()),
+            diff: RwSignal::new(None),
+            focused: RwSignal::new(false),
+            preview_percent: RwSignal::new(
+                window()
+                    .local_storage()
+                    .ok()
+                    .flatten()
+                    .and_then(|store| store.get_item(SPLIT_KEY).ok().flatten())
+                    .and_then(|value| value.parse::<i32>().ok())
+                    .unwrap_or(DEFAULT_SPLIT)
+                    .clamp(25, 75),
+            ),
+            folders: RwSignal::new(HashSet::new()),
             expanded: RwSignal::new(false),
             versions: RwSignal::new(Value::Null),
             only_open: RwSignal::new(false),
@@ -69,16 +98,90 @@ impl Panel {
     fn file(self, path: String) {
         self.show(json!({"kind":"file","reference":{"path":path}}), true);
     }
+    fn switch_file(self, path: &str) {
+        if self
+            .open
+            .with_untracked(|f| f.as_ref().is_some_and(|v| v.data["path"] == path))
+        {
+            self.activate("files");
+        } else if let Some(tab) = self
+            .files
+            .with_untracked(|tabs| tabs.iter().find(|t| t.path == path).cloned())
+        {
+            self.show_at(tab.target, true, tab.scroll);
+        }
+    }
+    fn dismiss(self, path: &str) {
+        let next = self
+            .files
+            .try_update(|tabs| {
+                let index = tabs.iter().position(|t| t.path == path)?;
+                tabs.remove(index);
+                tabs.get(index).or_else(|| tabs.last()).cloned()
+            })
+            .flatten();
+        if self
+            .open
+            .with_untracked(|f| f.as_ref().is_some_and(|v| v.data["path"] == path))
+        {
+            self.open.set(None);
+            if self.tab.get_untracked() == "files" {
+                self.close();
+                if let Some(next) = next {
+                    self.show_at(next.target, true, next.scroll);
+                }
+            }
+        }
+    }
+    fn select(self, tab: &'static str) {
+        if self.tab.get_untracked() == tab {
+            return;
+        }
+        self.file_ticket.update_value(|ticket| *ticket += 1);
+        self.expanded.set(false);
+        self.focused.set(false);
+        self.error.set(String::new());
+        if tab == "changes" {
+            self.query.set(String::new());
+        }
+        self.tab.set(tab);
+    }
+    fn activate(self, tab: &'static str) {
+        self.select(tab);
+        if tab == "web" {
+            return;
+        }
+        // Defer refreshing hidden previews until they are visible again.
+        let revision = self.revision.get_untracked();
+        let stale = self.current().with_untracked(|slot| {
+            slot.as_ref()
+                .filter(|view| view.revision != revision)
+                .map(|view| view.target.clone())
+        });
+        if let Some(target) = stale {
+            self.show(target, false);
+        }
+    }
+    fn current(self) -> RwSignal<Option<ViewFile>> {
+        if self.tab.get_untracked() == "changes" {
+            self.diff
+        } else {
+            self.open
+        }
+    }
     fn close(self) {
         self.file_ticket.update_value(|ticket| *ticket += 1);
-        self.open.set(None);
+        self.current().set(None);
+        self.focused.set(false);
         self.expanded.set(false);
     }
     fn show(self, target: Value, record: bool) {
+        self.show_at(target, record, None);
+    }
+    fn show_at(self, target: Value, record: bool, restore: Option<(i32, i32)>) {
         let kind = match txt(&target["kind"]) {
             "web" => {
-                self.close();
-                self.tab.set("web");
+                self.select("web");
                 self.web_route.set(target.clone());
                 if record {
                     self.record(target);
@@ -86,7 +189,7 @@ impl Panel {
                 return;
             }
             "changes" => {
-                self.tab.set("changes");
+                self.select("changes");
                 if !target["path"].is_string() {
                     self.close();
                     return;
@@ -94,11 +197,11 @@ impl Panel {
                 "diff"
             }
             "diff" => {
-                self.tab.set("changes");
+                self.select("changes");
                 "diff"
             }
             "file" => {
-                self.tab.set("files");
+                self.select("files");
                 "file"
             }
             _ => return,
@@ -111,6 +214,7 @@ impl Panel {
             })
             .unwrap_or_default();
         let workspace = self.ui.workspace.get_untracked();
+        let revision = self.revision.get_untracked();
         self.error.set(String::new());
         spawn_local(async move {
             let result = if kind == "diff" {
@@ -133,6 +237,24 @@ impl Panel {
             match result {
                 Ok(data) => {
                     let selection = if kind == "file" {
+                        let path = txt(&data["path"]).to_owned();
+                        self.files.update(|tabs| {
+                            let entry = FileTab {
+                                path: path.clone(),
+                                target: target.clone(),
+                                scroll: restore,
+                            };
+                            if let Some(tab) = tabs.iter_mut().find(|tab| tab.path == path) {
+                                *tab = entry;
+                            } else {
+                                tabs.push(entry);
+                            }
+                        });
+                        self.folders.update(|folders| {
+                            for (i, _) in path.match_indices('/') {
+                                folders.insert(path[..i].to_owned());
+                            }
+                        });
                         let coords = selection(&target["reference"], "line", "endLine");
                         let anchor = &target["anchor"];
                         if anchor.is_object() {
@@ -143,8 +265,10 @@ impl Panel {
                     } else {
                         None
                     };
-                    self.open.set(Some(ViewFile {
+                    self.current().set(Some(ViewFile {
                         kind,
+                        revision,
+                        restore,
                         data,
                         target: target.clone(),
                         selection,
@@ -154,7 +278,7 @@ impl Panel {
                     }
                 }
                 Err(error) => {
-                    self.open.set(None);
+                    self.focused.set(false);
                     self.error.set(error);
                 }
             }
@@ -201,9 +325,7 @@ impl Panel {
     }
     fn refresh(self) {
         self.revision.update(|revision| *revision += 1);
-        if let Some(preview) = self.open.get_untracked() {
-            self.show(preview.target, false);
-        }
+        self.activate(self.tab.get_untracked());
     }
     fn review_key(self, path: &str) -> String {
         self.git.with(|git| {
@@ -228,13 +350,22 @@ impl Panel {
         let version = txt(&view.data["version"]).to_owned();
         let directory = self.ui.workspace.get_untracked();
         let key = self.review_key(&path);
+        let ticket = self.file_ticket.get_value();
+        if self.reviewed(&path) {
+            self.ui.update_board(|board| {
+                board.reviewed.remove(&key);
+            });
+            return;
+        }
         self.ui.act(async move {
             let result = call(
                 "workspace:versions",
                 json!({"workspace":directory,"paths":[path]}),
             )
             .await?;
-            if self.ui.workspace.get_untracked() != directory {
+            if self.ui.workspace.get_untracked() != directory
+                || self.file_ticket.get_value() != ticket
+            {
                 return Ok(());
             }
             if version.is_empty() || result[&path] != version {
@@ -262,8 +393,17 @@ impl Panel {
 }
 
 #[component]
-pub fn Inspector(ui: Ui) -> impl IntoView {
+pub fn Inspector(ui: Ui, reading: RwSignal<bool>, wide: RwSignal<bool>) -> impl IntoView {
     let panel = Panel::new(ui);
+    let hide_changes = RwSignal::new(false);
+    let hide_files = RwSignal::new(false);
+    let folded = RwSignal::new(HashSet::<String>::new());
+    let has_preview = Memo::new(move |_| match panel.tab.get() {
+        "files" => panel.open.with(Option::is_some),
+        "changes" => panel.diff.with(Option::is_some),
+        _ => true,
+    });
+    Effect::new(move |_| reading.set(has_preview.get()));
     let directory = Memo::new(move |_| ui.workspace.get());
     Effect::watch(
         move || project_key(&directory.get()),
@@ -272,6 +412,16 @@ pub fn Inspector(ui: Ui) -> impl IntoView {
                 return;
             }
             panel.close();
+            panel.open.set(None);
+            panel.files.set(Vec::new());
+            folded.update(HashSet::clear);
+            hide_files.set(false);
+            hide_changes.set(false);
+            panel.diff.set(None);
+            panel.folders.update(HashSet::clear);
+            panel.git_ticket.update_value(|ticket| *ticket += 1);
+            panel.only_open.set(false);
+            panel.browsing.set_value(false);
             panel.git.set(Value::Null);
             panel.error.set(String::new());
             panel.versions.set(Value::Null);
@@ -287,6 +437,10 @@ pub fn Inspector(ui: Ui) -> impl IntoView {
     Effect::new(move |_| {
         let target = ui.preview.get();
         if target.is_object() {
+            if target["kind"] == "file" {
+                hide_files.set(false);
+                panel.query.set(String::new());
+            }
             untrack(|| panel.show(target, true));
         }
     });
@@ -407,57 +561,120 @@ pub fn Inspector(ui: Ui) -> impl IntoView {
         },
         true,
     );
-    let changes = move || panel.git.with(|value| items(&value["changes"]).to_vec());
+    let changes = Memo::new(move |_| panel.git.with(|value| items(&value["changes"]).to_vec()));
+    let statuses = Memo::new(move |_| {
+        changes.with(|rows| {
+            rows.iter()
+                .map(|item| (txt(&item["path"]).to_owned(), change_code(item)))
+                .collect::<HashMap<_, _>>()
+        })
+    });
+    let reviewed = Memo::new(move |_| {
+        changes.with(|rows| {
+            rows.iter()
+                .filter(|row| panel.reviewed(txt(&row["path"])))
+                .count()
+        })
+    });
     let tab = panel.tab;
-    let change_tab = move |next: &'static str| {
-        let prior = tab.get_untracked();
-        if prior != next && next != "web" && prior != "web" {
-            panel.close();
+    let combined = move || wide.get() && has_preview.get() && tab.get() != "web";
+    let search_input = NodeRef::<html::Input>::new();
+    let pick_file = move |_| {
+        panel.focused.set(false);
+        hide_files.set(false);
+        if !combined() {
+            panel.activate("files");
         }
-        tab.set(next);
+        request_animation_frame(move || {
+            if let Some(input) = search_input.get_untracked() {
+                let _ = input.focus();
+                input.select();
+            }
+        });
+    };
+    let clear_query = move || {
+        panel.query.set(String::new());
+        if let Some(input) = search_input.get_untracked() {
+            let _ = input.focus();
+        }
     };
     let close_error = move |_| panel.error.set(String::new());
     view! {
-        <aside class="project-sidebar" aria-label=move ||ui.lang.t("项目侧栏") hidden=move ||!ui.right.get()>
+        <aside class="project-sidebar" class:reading=combined aria-label=move ||ui.lang.t("项目侧栏") hidden=move ||!ui.right.get()>
+            <div class="inspector-top">
             <header class="project-sidebar-header">
-                <strong>{move ||ui.lang.t("项目")}</strong>
+                <button class="project-folder" title=move ||ui.lang.t("选择工作目录") aria-label=move ||ui.lang.t("选择工作目录")
+                    disabled=move ||ui.busy() on:click=move |_|choose_workspace(ui)>
+                    {icon("folder-open")}<span title=move ||directory.get()>{move ||directory.with(|path|
+                        if path.is_empty(){ui.lang.t("项目")}else{file_name(path).to_owned()})}</span>{icon("down")}
+                </button>
                 <div>
                     <button class="icon-button" title=move ||ui.lang.t("上一个预览") disabled=move ||panel.cursor.get()==0
                         on:click=move |_|panel.step(-1)>{icon("back")}</button>
                     <button class="icon-button" title=move ||ui.lang.t("下一个预览")
                         disabled=move ||panel.history.with_value(|history|panel.cursor.get()+1>=history.len())
-                        on:click=move |_|panel.step(1)>{icon("chevron")}</button>
-                    <button class="icon-button" title=move ||ui.lang.t("选择工作目录") disabled=move ||ui.busy()
-                        on:click=move |_|choose_workspace(ui)>{icon("folder-open")}</button>
+                        on:click=move |_|panel.step(1)>{icon("forward")}</button>
                     <button class="icon-button" title=move ||ui.lang.t("在文件管理器中打开") disabled=move ||directory.with(String::is_empty)
-                        on:click=move |_|{let path=directory.get_untracked();ui.act(async move{call("path:open",json!({"path":path})).await?;Ok(())});}>{icon("folder")}</button>
+                        on:click=move |_|{let path=directory.get_untracked();ui.act(async move{call("path:open",json!({"path":path})).await?;Ok(())});}>{icon("external")}</button>
                     <button class="icon-button" title=move ||ui.lang.t("刷新项目") disabled=move ||directory.with(String::is_empty)
                         on:click=move |_|panel.refresh()>{icon("refresh")}</button>
                 </div>
             </header>
             <div class="project-tabs" role="tablist" aria-label=move ||ui.lang.t("项目工具")>
                 {[("files","文件","file"),("changes","改动","git"),("web","网页","globe")].into_iter().map(|(id,label,glyph)|view!{
-                    <button role="tab" aria-selected=move ||aria(tab.get()==id) on:click=move |_|change_tab(id)>
-                        {icon(glyph)}{move ||ui.lang.t(label)}
-                        {(id=="changes").then(||view!{<Show when=move ||!changes().is_empty()><span>{move ||changes().len()}</span></Show>})}
+                    <button role="tab" aria-label=move ||ui.lang.t(label) title=move ||ui.lang.t(label)
+                        aria-selected=move ||aria(tab.get()==id) on:click=move |_|{
+                            panel.focused.set(false);
+                            if id=="changes"{hide_changes.set(false);panel.query.set(String::new());}
+                            if id=="files"{hide_files.set(false);}
+                            panel.activate(id);
+                        }>
+                        {icon(glyph)}<span class="project-tab-label">{move ||ui.lang.t(label)}</span>
+                        {(id=="changes").then(||view!{<Show when=move ||!changes.with(Vec::is_empty)><span class="change-count">{move ||changes.with(Vec::len)}</span></Show>})}
                     </button>
                 }).collect_view()}
+            </div>
+            <Show when=move ||!panel.files.with(Vec::is_empty)>
+                <div class="reader-strip">
+                    <FileTabs panel/>
+                    <button class="icon-button" title=move ||ui.lang.t("打开其他文件") on:click=pick_file>{icon("plus")}</button>
+                </div>
+            </Show>
             </div>
             <Show when=move ||!panel.error.with(String::is_empty)>
                 <div class="project-error" role="alert">{move ||ui.lang.t(&panel.error.get())}
                     <button class="icon-button" aria-label=move ||ui.lang.t("关闭") on:click=close_error>{icon("x")}</button>
                 </div>
             </Show>
-            <div class="project-content" role="tabpanel" aria-label=move ||ui.lang.t("项目文件") hidden=move ||tab.get()!="files">
-                <div class="project-folder" title=move ||directory.get()>{icon("folder-open")}
-                    <span>{move ||directory.with(|path|file_name(path).to_owned())}</span>
-                </div>
+            <div class="inspector-body" hidden=move ||tab.get()=="web" style:--preview-height=move ||format!("{}%",panel.preview_percent.get())>
+            <div class="inspector-nav" hidden=move ||panel.focused.get()>
                 <Show when=move ||!directory.with(String::is_empty)>
-                    <label class="file-search">{icon("search")}
-                        <input class="file-query" aria-label=move ||ui.lang.t("搜索文件") placeholder=move ||ui.lang.t("搜索文件")
-                            prop:value=move ||panel.query.get() on:input=move |event|panel.query.set(event_target_value(&event))/>
-                    </label>
+                    <div class="file-search" hidden=move ||!combined()&&tab.get()!="files">{icon("search")}
+                        <input node_ref=search_input class="file-query" aria-label=move ||ui.lang.t("搜索文件") placeholder=move ||ui.lang.t("搜索文件")
+                            prop:value=move ||panel.query.get() on:input=move |event|panel.query.set(event_target_value(&event))
+                            on:keydown=move |event:web_sys::KeyboardEvent|match event.key().as_str(){
+                                "Escape" => {event.stop_propagation();clear_query();},
+                                "Enter" if !event.is_composing() => {
+                                    if let Some(path)=panel.search.with_untracked(|v|v[0].as_str().map(str::to_owned)){
+                                        panel.file(path);
+                                    }
+                                },
+                                _=>{}
+                            }/>
+                        <Show when=move ||!panel.query.with(String::is_empty)>
+                            <button class="icon-button" title=move ||ui.lang.t("清除搜索") on:click=move |_|clear_query()>{icon("x")}</button>
+                        </Show>
+                        <button class="icon-button" title=move ||ui.lang.t("折叠所有文件夹")
+                            hidden=move ||!panel.query.with(String::is_empty) disabled=move ||panel.folders.with(HashSet::is_empty)
+                            on:click=move |_|panel.folders.update(HashSet::clear)>{icon("fold-all")}</button>
+                    </div>
                 </Show>
+            <button class="tree-section all-files" hidden=move ||!combined()||!panel.query.with(String::is_empty)
+                aria-expanded=move ||aria(!hide_files.get()) on:click=move |_|hide_files.update(|v|*v=!*v)>
+                {icon("chevron")}{move ||ui.lang.t("所有文件")}
+            </button>
+            <div class="project-content file-list" role="tabpanel" aria-label=move ||ui.lang.t("项目文件")
+                hidden=move ||if combined(){hide_files.get()&&panel.query.with(String::is_empty)}else{tab.get()!="files"}>
                 <Show when=move ||panel.query.with(|query|query.trim().is_empty()) fallback=move ||view!{
                     <div class="file-results">
                         {move ||panel.search.with(|search|{
@@ -473,66 +690,285 @@ pub fn Inspector(ui: Ui) -> impl IntoView {
                     </div>
                 }>
                     <Touched panel/>
-                    <Show when=move ||active()&&tab.get()=="files">
-                        <FileTree panel path=String::new() depth=0/>
+                    <Show when=move ||!directory.with(String::is_empty)&&ui.right.get()>
+                        <FileTree panel statuses path=String::new() depth=0/>
                     </Show>
                 </Show>
             </div>
-            <div class="project-content" role="tabpanel" aria-label=move ||ui.lang.t("Git 改动") hidden=move ||tab.get()!="changes">
-                <Show when=move ||!changes().is_empty() fallback=move ||view!{
+            <button class="tree-section" hidden=move ||!combined()||!panel.query.with(String::is_empty)||changes.with(Vec::is_empty)
+                aria-expanded=move ||aria(!hide_changes.get()) on:click=move |_|hide_changes.update(|v|*v=!*v)>
+                {icon("chevron")}{move ||ui.lang.t("已更改的文件")}<small>{move ||changes.with(Vec::len)}</small>
+            </button>
+            <div class="project-content change-list" role="tabpanel" aria-label=move ||ui.lang.t("Git 改动")
+                hidden=move ||if combined(){hide_changes.get()||!panel.query.with(String::is_empty)||changes.with(Vec::is_empty)}else{tab.get()!="changes"}>
+                <Show when=move ||!changes.with(Vec::is_empty) fallback=move ||view!{
                     <div class="project-empty">{icon("git")}<p>{move ||ui.lang.t(if panel.git.get()["repository"]==true{"没有文件改动"}else{"无 Git 仓库"})}</p></div>
                 }>
-                    <div class="review-progress"><span>{move ||{
-                        let changes=changes();let reviewed=changes.iter().filter(|row|panel.reviewed(txt(&row["path"]))).count();
-                        ui.lang.format("已审阅 {0} / {1}",&[&reviewed.to_string(),&changes.len().to_string()])
+                    <div class="review-progress" hidden=move ||tab.get()!="changes"><span>{move ||{
+                        ui.lang.format("已审阅 {0} / {1}",&[&reviewed.get().to_string(),&changes.with(Vec::len).to_string()])
                     }}</span><label><input type="checkbox" prop:checked=move ||panel.only_open.get()
                         on:change=move |e|panel.only_open.set(event_target_checked(&e))/>
                         {move ||ui.lang.t("只看待审阅")}</label></div>
-                    {move ||changes().into_iter().filter(|row|!panel.only_open.get()||!panel.reviewed(txt(&row["path"]))).map(|item|{
-                        let path=txt(&item["path"]).to_owned();let title=path.clone();
-                        let name=file_name(&path).to_owned();let target=path.clone();
-                        let code=if item["index"]=="?"{"?".into()}else{format!("{}{}",txt(&item["index"]).trim(),txt(&item["worktree"]).trim())};
-                        let tooltip=title.clone();
-                        view!{<button class="change-row" title=move ||(tab.get()=="changes").then(||tooltip.clone())
-                            aria-current=move ||aria(panel.open.with(|file|file.as_ref().is_some_and(|file|file.kind=="diff"&&file.data["path"]==path)))
-                            on:click=move |_|panel.show(json!({"kind":"changes","path":target}),true)>
-                            {icon("file")}<span><strong>{name}</strong><small>{title.clone()}</small></span><span class="change-badge">{code}</span>
-                        </button>}
-                    }).collect_view()}
+                    <progress class="review-meter" hidden=move ||tab.get()!="changes" max=move ||changes.with(Vec::len) value=move ||reviewed.get()></progress>
+                    <Show when=move ||tab.get()=="changes"&&panel.only_open.get()&&reviewed.get()==changes.with(Vec::len)>
+                        <div class="project-empty">{icon("check")}<p>{move ||ui.lang.t("已审阅全部改动")}</p></div>
+                    </Show>
+                    {move ||{
+                        let mut groups=BTreeMap::<String,Vec<Value>>::new();
+                        let grouped=combined();
+                        let pending=tab.get()=="changes"&&panel.only_open.get();
+                        for row in changes.get(){
+                            let path=txt(&row["path"]);
+                            if pending&&panel.reviewed(path){continue;}
+                            let dir=if grouped{path.rsplit_once('/').map_or("",|p|p.0)}else{""};
+                            groups.entry(dir.to_owned()).or_default().push(row);
+                        }
+                        groups.into_iter().map(|(dir,rows)|{
+                            let nested=!dir.is_empty();
+                            let name=StoredValue::new(dir.clone());
+                            let collapsed=move ||name.with_value(|key|folded.with(|set|set.contains(key)));
+                            view!{
+                                {nested.then(||view!{
+                                    <button class="change-folder" aria-expanded=move ||aria(!collapsed())
+                                        on:click=move |_|folded.update(|set|{let key=name.get_value();if !set.remove(&key){set.insert(key);}})>
+                                        {icon("chevron")}<span>{dir}</span>
+                                    </button>
+                                })}
+                                <div class:nested-changes=nested hidden=collapsed>
+                                    {rows.into_iter().map(|item|view!{<ChangeRow panel item nested/>}).collect_view()}
+                                </div>
+                            }
+                        }).collect_view()
+                    }}
                 </Show>
             </div>
-            <WebPreview panel active=Signal::derive(move || visible()&&tab.get()=="web")/>
-            <Show when=move ||panel.open.with(Option::is_some)&&tab.get()!="web">
-                <div class="project-preview">
-                    {move ||panel.open.get().map(|file|{
+            </div>
+            { [("files",panel.open),("changes",panel.diff)].into_iter().map(|(id,slot)|view!{
+                <Show when=move ||slot.with(Option::is_some)>
+                <div class="project-preview" hidden=move ||tab.get()!=id class:preview-focused=move ||panel.focused.get()>
+                    <PreviewDivider panel/>
+                    {move ||slot.get().map(|file|{
                         let diff=file.kind=="diff";let saved=StoredValue::new(file.clone());
+                        let reviewed=move ||saved.with_value(|f|panel.reviewed(txt(&f.data["path"])));
                         view!{
                             <Show when=move ||diff>
-                                <button class="review-next" on:click=move |_|panel.mark(saved.get_value())>{icon("check")}
-                                    {move ||ui.lang.t("已审阅并看下一个")}</button>
+                                <button class="review-next" on:click=move |_|panel.mark(saved.get_value())>
+                                    {move ||icon(if reviewed(){"back"}else{"check"})}
+                                    {move ||ui.lang.t(if reviewed(){"标记为未审阅"}else{"已审阅并看下一个"})}</button>
                             </Show>
-                            <Viewer panel file inline=true/>
-                            <Show when=move ||panel.expanded.get()>
+                            <Viewer panel file inline=true wide=wide/>
+                            <Show when=move ||panel.expanded.get()&&tab.get()==id>
                                 <Expanded panel file=saved.get_value()/>
                             </Show>
                         }
                     })}
                 </div>
-            </Show>
+                </Show>
+            }).collect_view()}
+            </div>
+            <WebPreview panel active=Signal::derive(move || visible()&&tab.get()=="web")/>
             <footer class="project-sidebar-footer">{icon("git")}
                 <span>{move ||panel.git.with(|git|maybe(&git["branch"]).map(str::to_owned).unwrap_or_else(||{
                     ui.lang.t(if git["repository"]==true{"Git 仓库"}else{"无 Git 仓库"})
                 }))}</span>
+                <Show when=move ||!changes.with(Vec::is_empty)>
+                    <button class="footer-changes" on:click=move |_|{panel.focused.set(false);panel.activate("changes");}>
+                        {move ||{
+                            let count=changes.with(Vec::len);
+                            ui.lang.format(if count==1{"1 个改动"}else{"{0} 个改动"},&[&count.to_string()])
+                        }}
+                    </button>
+                </Show>
             </footer>
         </aside>
     }
 }
 
 #[component]
-fn FileTree(panel: Panel, path: String, depth: usize) -> impl IntoView {
+fn FileTabs(panel: Panel) -> impl IntoView {
+    let ui = panel.ui;
+    let tabs = NodeRef::<html::Div>::new();
+    let paths = Memo::new(move |_| {
+        panel
+            .files
+            .with(|tabs| tabs.iter().map(|t| t.path.clone()).collect::<Vec<_>>())
+    });
+    let active = Memo::new(move |_| {
+        panel
+            .open
+            .with(|file| file.as_ref().map(|f| txt(&f.data["path"]).to_owned()))
+    });
+    Effect::new(move |_| {
+        active.track();
+        paths.track();
+        panel.tab.track();
+        request_animation_frame(move || {
+            let Some(strip) = tabs.get_untracked() else {
+                return;
+            };
+            if let Ok(Some(button)) = strip.query_selector("[aria-selected=true]") {
+                let bounds = button.get_bounding_client_rect();
+                let viewport = strip.get_bounding_client_rect();
+                let delta = (bounds.left() - viewport.left()).min(0.)
+                    + (bounds.right() + 26. - viewport.right()).max(0.);
+                strip.set_scroll_left(strip.scroll_left() + delta.round() as i32);
+            }
+        });
+    });
+    view! {
+        <div class="reader-tabs" role="tablist" aria-label=move ||ui.lang.t("已打开的文件") node_ref=tabs
+            on:wheel=move |e:web_sys::WheelEvent|{
+                if let Some(strip)=tabs.get_untracked(){
+                    if !e.ctrl_key()&&e.delta_y().abs()>e.delta_x().abs()&&strip.scroll_width()>strip.client_width(){
+                        e.prevent_default();
+                        strip.set_scroll_left(strip.scroll_left()+e.delta_y() as i32);
+                    }
+                }
+            }>
+            {move ||paths.get().into_iter().map(|path|{
+                let name=file_name(&path).to_owned();
+                let selected=path.clone();
+                let close=path.clone();
+                let title=path.clone();
+                let label=name.clone();
+                view!{<div class="reader-tab">
+                    <button role="tab" title=title aria-selected=move ||aria(panel.tab.get()=="files"&&active.with(|v|v.as_ref()==Some(&selected)))
+                        on:click=move |_|panel.switch_file(&path)>{icon("file")}<span>{name}</span></button>
+                    <button class="tab-dismiss" title=move ||ui.lang.format("关闭 {0}",&[&label])
+                        on:click=move |_|panel.dismiss(&close)>{icon("x")}</button>
+                </div>}
+            }).collect_view()}
+        </div>
+    }
+}
+
+const SPLIT_KEY: &str = "entrotect.inspectorPreviewPercent";
+const DEFAULT_SPLIT: i32 = 58;
+
+#[component]
+fn PreviewDivider(panel: Panel) -> impl IntoView {
+    let handle = NodeRef::<html::Div>::new();
+    let drag = StoredValue::new(None::<(i32, i32, i32)>);
+    let save = move |percent: i32| {
+        let percent = percent.clamp(25, 75);
+        panel.preview_percent.set(percent);
+        if let Ok(Some(storage)) = window().local_storage() {
+            let _ = storage.set_item(SPLIT_KEY, &percent.to_string());
+        }
+    };
+    let reset = move || {
+        drag.set_value(None);
+        if let Some(el) = handle.get_untracked() {
+            let _ = el.remove_attribute("data-dragging");
+            let _ = web_sys::HtmlElement::style(&el).remove_property("transform");
+        }
+    };
+    let distance = move |y: i32, origin: i32, height: i32| {
+        let percent = panel.preview_percent.get_untracked();
+        (y - origin).clamp((percent - 75) * height / 100, (percent - 25) * height / 100)
+    };
+    view! {
+        <div class="preview-divider" node_ref=handle role="separator" tabindex="0" aria-orientation="horizontal"
+            hidden=move ||panel.focused.get()
+            aria-valuemin="25" aria-valuemax="75" aria-valuenow=move ||100-panel.preview_percent.get()
+            aria-label=move ||panel.ui.lang.t("调整预览高度")
+            title=move ||panel.ui.lang.format("{0} · 双击恢复默认",&[&panel.ui.lang.t("调整预览高度")])
+            on:dblclick=move |_|save(DEFAULT_SPLIT)
+            on:keydown=move |e:web_sys::KeyboardEvent|{
+                let current=panel.preview_percent.get_untracked();
+                let next=match e.key().as_str(){
+                    "ArrowUp"=>current+5,"ArrowDown"=>current-5,"Home"=>75,"End"=>25,
+                    "Escape"=>{reset();return;},_=>return
+                };
+                e.prevent_default();
+                save(next);
+            }
+            on:pointerdown=move |e:web_sys::PointerEvent|{
+                if e.button()!=0 || !e.is_primary(){return;}
+                let Some(el)=handle.get_untracked() else{return};
+                let Some(body)=el.closest(".inspector-body").ok().flatten() else{return};
+                if body.client_height()==0 || el.set_pointer_capture(e.pointer_id()).is_err(){return;}
+                e.prevent_default();
+                let _=el.focus();
+                let _=el.set_attribute("data-dragging","true");
+                drag.set_value(Some((e.pointer_id(),e.client_y(),body.client_height())));
+            }
+            on:pointermove=move |e:web_sys::PointerEvent|{
+                if let Some((id,origin,height))=drag.get_value(){
+                    if id!=e.pointer_id(){return;}
+                    if let Some(el)=handle.get_untracked(){
+                        let offset=distance(e.client_y(),origin,height);
+                        let _=web_sys::HtmlElement::style(&el).set_property("transform",&format!("translateY({offset}px)"));
+                    }
+                }
+            }
+            on:pointerup=move |e:web_sys::PointerEvent|{
+                if let Some((id,origin,height))=drag.get_value(){
+                    if id!=e.pointer_id(){return;}
+                    let delta=distance(e.client_y(),origin,height);
+                    reset();
+                    save(panel.preview_percent.get_untracked()-(delta as f64*100.0/height as f64).round() as i32);
+                }
+            }
+            on:lostpointercapture=move |_|reset() on:pointercancel=move |_|reset()></div>
+    }
+}
+
+fn change_code(item: &Value) -> String {
+    if item["index"] == "?" {
+        return "?".into();
+    }
+    format!(
+        "{}{}",
+        txt(&item["index"]).trim(),
+        txt(&item["worktree"]).trim()
+    )
+}
+
+#[component]
+fn ChangeRow(panel: Panel, item: Value, nested: bool) -> impl IntoView {
+    let path = txt(&item["path"]).to_owned();
+    let name = file_name(&path).to_owned();
+    let folder = path
+        .rsplit_once('/')
+        .filter(|_| !nested)
+        .map(|p| p.0.to_owned());
+    let target = path.clone();
+    let tooltip = path.clone();
+    let review = path.clone();
+    let code = change_code(&item);
+    view! {
+        <button class="change-row" title=move ||(panel.tab.get()=="changes").then(||tooltip.clone())
+            aria-current=move ||aria(panel.tab.get()=="changes"&&panel.diff.with(|file|file.as_ref().is_some_and(|f|f.data["path"]==path)))
+            on:click=move |_|panel.show(json!({"kind":"changes","path":target}),true)>
+            {move ||icon(if panel.reviewed(&review){"check"}else{"file"})}
+            <span><strong>{name}</strong>{folder.map(|p|view!{<small>{p}</small>})}</span>
+            {item["added"].as_u64().map(|n|view!{<span class="line-add">{format!("+{n}")}</span>})}
+            {item["removed"].as_u64().map(|n|view!{<span class="line-remove">{format!("−{n}")}</span>})}
+            <ChangeBadge code/>
+        </button>
+    }
+}
+
+#[component]
+fn ChangeBadge(code: String) -> impl IntoView {
+    let status = if code == "?" {
+        'A'
+    } else {
+        code.chars().last().unwrap_or('M')
+    };
+    view! {<span class=format!("change-badge status-{status}")>{code}</span>}
+}
+
+#[component]
+fn FileTree(
+    panel: Panel,
+    statuses: Memo<HashMap<String, String>>,
+    path: String,
+    depth: usize,
+) -> impl IntoView {
     let listing = RwSignal::new(Value::Null);
     let error = RwSignal::new(String::new());
-    let expanded = RwSignal::new(HashMap::<String, bool>::new());
     let path = StoredValue::new(path);
     let generation = StoredValue::new(0u64);
     let ui = panel.ui;
@@ -569,12 +1005,12 @@ fn FileTree(panel: Panel, path: String, depth: usize) -> impl IntoView {
         <Show when=move ||listing.with(Value::is_null)&&error.with(String::is_empty)>
             <div class="tree-loading">{icon("spinner")}{move ||ui.lang.t("读取目录…")}</div>
         </Show>
-        <div class="file-tree">
+        <div class="file-tree" style:--indent=format!("{}px",11+depth.saturating_sub(1)*13)>
             {move ||listing.with(|listing|items(&listing["entries"]).iter().map(|entry|{
                 let row=txt(&entry["path"]).to_owned();let name=txt(&entry["name"]).to_owned();
                 let folder=entry["kind"]=="directory";
                 let path=StoredValue::new(row.clone());
-                let open=move ||expanded.with(|values|values.get(&path.get_value()).copied().unwrap_or(false));
+                let open=move ||panel.folders.with(|values|path.with_value(|path|values.contains(path)));
                 view!{
                     <div>
                         <button class="file-row" title=row.clone() aria-label=name.clone()
@@ -582,13 +1018,14 @@ fn FileTree(panel: Panel, path: String, depth: usize) -> impl IntoView {
                             aria-current=move ||(!folder&&panel.open.with(|preview|preview.as_ref().is_some_and(|file|file.kind=="file"&&file.data["path"]==row))).then_some("true")
                             style:padding-left=format!("{}px",5+depth*13)
                             on:click=move |_|{
-                                if folder {expanded.update(|values|{let open=values.entry(path.get_value()).or_insert(false);*open=!*open;});}
+                                if folder {panel.folders.update(|values|{let path=path.get_value();if !values.remove(&path){values.insert(path);}});}
                                 else{panel.file(path.get_value());}
                             }>
-                            {move ||if folder{icon(if open(){"down"}else{"chevron"}).into_any()}else{view!{<span class="tree-spacer"></span>}.into_any()}}
-                            {icon(if folder{"folder"}else{"file"})}<span>{name.clone()}</span>
+                            {if folder{icon("chevron").into_any()}else{view!{<span class="tree-spacer"></span>}.into_any()}}
+                            {move ||icon(if !folder{"file"}else if open(){"folder-open"}else{"folder"})}<span>{name.clone()}</span>
+                            {move ||statuses.with(|map|path.with_value(|key|map.get(key).cloned())).map(|code|view!{<ChangeBadge code/>})}
                         </button>
-                        {if folder&&depth<45{view!{<Show when=open><FileTree panel path=path.get_value() depth=depth+1/></Show>}.into_any()}else{().into_any()}}
+                        {if folder&&depth<45{view!{<Show when=open><FileTree panel statuses path=path.get_value() depth=depth+1/></Show>}.into_any()}else{().into_any()}}
                     </div>
                 }
             }).collect_view())}
@@ -788,7 +1225,12 @@ fn note_for_file(file: &ViewFile, range: (usize, usize)) -> Annotation {
 }
 
 #[component]
-fn Viewer(panel: Panel, file: ViewFile, inline: bool) -> impl IntoView {
+fn Viewer(
+    panel: Panel,
+    file: ViewFile,
+    inline: bool,
+    #[prop(optional)] wide: Option<RwSignal<bool>>,
+) -> impl IntoView {
     let ui = panel.ui;
     let diff = file.kind == "diff";
     let version = file.data["version"].clone();
@@ -796,10 +1238,21 @@ fn Viewer(panel: Panel, file: ViewFile, inline: bool) -> impl IntoView {
     let title = if diff { "更改预览" } else { "文件预览" };
     let path = file.with_value(|f| txt(&f.data["path"]).to_owned());
     let label = file_name(&path).to_owned();
+    let counterpart = move || {
+        panel.git.with(|git| {
+            file.with_value(|file| {
+                items(&git["changes"]).iter().any(|item| {
+                    item["path"] == file.data["path"]
+                        && (!diff || (item["worktree"] != "D" && item["index"] != "D"))
+                })
+            })
+        })
+    };
     let parent = file.with_value(|f| f.data["parent"].clone());
     let content = NodeRef::<html::Div>::new();
     let excerpt = RwSignal::new(None::<(usize, usize)>);
     let original = file.with_value(|f| f.selection);
+    let restore = file.with_value(|f| f.restore);
     let binary = file.with_value(|f| f.data["binary"] == true);
     let visible = file.with_value(|f| f.data["size"].as_u64().unwrap_or_default());
     let size = if diff {
@@ -819,6 +1272,11 @@ fn Viewer(panel: Panel, file: ViewFile, inline: bool) -> impl IntoView {
     Effect::new(move |_| {
         if let Some(content) = content.get() {
             request_animation_frame(move || {
+                if let Some((left, top)) = restore {
+                    content.set_scroll_left(left);
+                    content.set_scroll_top(top);
+                    return;
+                }
                 if let Ok(Some(selected)) =
                     content.query_selector(".source-selection, [data-focused=true]")
                 {
@@ -878,19 +1336,51 @@ fn Viewer(panel: Panel, file: ViewFile, inline: bool) -> impl IntoView {
             aria-label=move ||ui.lang.t(title)>
             <header>
                 <div>{icon(if diff{"git"}else{"file"})}<strong>{label}</strong></div>
+                {inline.then(||view!{<button class="icon-button" title=move ||ui.lang.t(if panel.focused.get(){"显示列表"}else{"隐藏列表"})
+                    aria-pressed=move ||aria(panel.focused.get()) on:click=move |_|panel.focused.update(|v|*v=!*v)>
+                    {move ||icon(match (wide.is_some_and(|v|v.get()),panel.focused.get()){
+                        (true,true)=>"right-open",(true,false)=>"right-close",
+                        (false,true)=>"show-list",(false,false)=>"hide-list",
+                    })}</button>})}
                 {inline.then(||view!{<button class="icon-button" data-expand-preview="" title=move ||ui.lang.t("展开文件预览")
-                    on:click=move |_|panel.expanded.set(true)>{icon("maximize")}</button>})}
+                    on:click=move |_|panel.expanded.set(true)>{icon("expand")}</button>})}
                 <button class="icon-button" title=move ||ui.lang.t(if inline&&!diff{"返回文件列表"}else{"关闭文件预览"})
                     on:click=move |_|close()>{icon("x")}</button>
             </header>
             <div class="file-viewer-path">
-                <span title=path.clone()>{path.clone()}</span>
+                <span class="preview-crumb" title=path.clone()>
+                    <b>{move ||ui.workspace.with(|path|file_name(path).to_owned())}</b>
+                    {path.split('/').map(|part|view!{<i>"/"</i><span>{part.to_owned()}</span>}).collect_view()}
+                </span>
                 {original.map(|(start,end)|view!{<small>{move ||line_label(ui,start,end)}</small>})}
+                <Show when=move ||inline&&counterpart()>
+                    <button class="preview-switch" title=move ||ui.lang.t(if diff{"查看源文件"}else{"查看文件改动"})
+                        on:click=move |_|{
+                            let path=file.with_value(|file|file.data["path"].clone());
+                            if diff {panel.file(txt(&path).to_owned());}
+                            else {panel.show(json!({"kind":"changes","path":path}),true);}
+                        }>{icon(if diff{"file"}else{"git"})}<span>{move ||ui.lang.t(if diff{"查看源文件"}else{"显示更改"})}</span></button>
+                </Show>
+                {(!diff&&!binary).then(||view!{
+                    <button class="editor-open" title=move ||ui.lang.t("在编辑器中打开") on:click=move |_|{
+                        let workspace=ui.workspace.get_untracked();
+                        let path=file.with_value(|f|f.data["path"].clone());
+                        ui.act(async move{call("workspace:editor",json!({"workspace":workspace,"path":path})).await?;Ok(())});
+                    }>{icon("external")}<span>{move ||ui.lang.t("打开")}</span></button>
+                })}
                 <button title=move ||ui.lang.t("打开文件所在目录") aria-label=move ||ui.lang.t("打开文件所在目录")
                     on:click=move |_|{let path=parent.clone();ui.act(async move{call("path:open",json!({"path":path})).await?;Ok(())});}>{icon("folder-open")}</button>
             </div>
             {file.with_value(|f|f.data["truncated"]==true).then(||view!{<div class="file-truncated">{move ||ui.lang.t("内容较大，预览已截断。")}</div>})}
-            <div class="file-viewer-content" node_ref=content on:pointerup=move |_|remember() on:keyup=move |_|remember()>
+            <div class="file-viewer-content" node_ref=content on:pointerup=move |_|remember() on:keyup=move |_|remember()
+                on:scroll=move |_|{
+                    if inline&&!diff {
+                        if let Some(el)=content.get_untracked(){
+                            panel.files.write_untracked().iter_mut().find(|t|file.with_value(|f|f.data["path"]==t.path))
+                                .map(|t|t.scroll=Some((el.scroll_left(),el.scroll_top())));
+                        }
+                    }
+                }>
                 <FileContent panel file=file.get_value()/>
             </div>
             <div class="preview-notes">{note_buttons}</div>
@@ -943,6 +1433,21 @@ fn FileContent(panel: Panel, file: ViewFile) -> impl IntoView {
     let content = txt(&file.data["text"]);
     let lines: Vec<_> = content.split('\n').collect();
     let length = lines.len();
+    if length <= 5000 && content.len() <= 192 * 1024 {
+        let html = source::render(&lines, txt(&file.data["path"]), file.selection);
+        return view!{
+            <div class="source-lines code-reader">
+                <pre class="source-code" inner_html=html on:click=move |event:web_sys::MouseEvent|{
+                    let Some(element)=event.target().and_then(|v|v.dyn_into::<web_sys::Element>().ok()) else{return};
+                    let Some(row)=element.closest(".source-row").ok().flatten() else{return};
+                    if event.client_x() as f64-row.get_bounding_client_rect().left()>42. {return;}
+                    let Some(line)=row.get_attribute("data-line").and_then(|s|s.parse::<usize>().ok()) else{return};
+                    panel.expanded.set(false);
+                    ui.note.set(Some(note_for_file(&file,(line,line))));
+                }></pre>
+            </div>
+        }.into_any();
+    }
     let gutter = (1..=length)
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
@@ -1049,6 +1554,16 @@ fn DiffBlock(
 ) -> impl IntoView {
     let ui = panel.ui;
     let rows = StoredValue::new(diff_lines(txt(&file.data[stage])));
+    let (header, added, removed) = rows.with_value(|lines| {
+        // Keep binary and rename-only diffs visible even when they have no hunks.
+        let header = lines
+            .iter()
+            .position(|line| line.style == "diff-hunk")
+            .unwrap_or(0);
+        let count = |style: &str| lines.iter().filter(|line| line.style == style).count();
+        (header, count("diff-add"), count("diff-remove"))
+    });
+    let metadata = RwSignal::new(false);
     let file = StoredValue::new(file);
     let range = RwSignal::new(None::<(usize, usize)>);
     let focus = file.with_value(|file| {
@@ -1068,11 +1583,21 @@ fn DiffBlock(
     });
     view! {
         <section class="diff-block">
-            <h3>{move ||ui.lang.t(label)}</h3>
+            <div class="diff-title">
+                <h3>{move ||ui.lang.t(label)}</h3>
+                {(added>0).then(||view!{<span class="diff-plus">{format!("+{added}")}</span>})}
+                {(removed>0).then(||view!{<span class="diff-minus">{format!("−{removed}")}</span>})}
+                {(header>0).then(||view!{
+                    <button class="icon-button" aria-expanded=move ||aria(metadata.get())
+                        title=move ||ui.lang.t("Git 差异文件头")
+                        on:click=move |_|metadata.update(|open|*open=!*open)>{icon("down")}</button>
+                })}
+            </div>
             <div>{rows.get_value().into_iter().enumerate().map(|(i,row)|{
                 let is_line=row.old.is_some()||row.next.is_some();
                 let number=row.next.or(row.old).map(|line|line.to_string()).unwrap_or_else(||"·".into());
                 view!{<div class=format!("diff-line {}",row.style)
+                    hidden=move ||i<header&&!metadata.get()
                     data-focused=focus.is_some_and(|(a,b)|i>=a&&i<=b).to_string()
                     data-selected=move ||range.get().is_some_and(|(a,b)|i>=a.min(b)&&i<=a.max(b)).to_string()>
                     <button disabled=!is_line title=move ||ui.lang.t("选择差异行，Shift 扩选") on:click=move |event:web_sys::MouseEvent|{
@@ -1440,7 +1965,7 @@ fn WebPreview(panel: Panel, active: Signal<bool>) -> impl IntoView {
                 <button class="icon-button" title=move ||ui.lang.t("后退") aria-label=move ||ui.lang.t("后退")
                     disabled=move ||status.get()["back"]!=true on:click=move |_|browser.run("back")>{icon("back")}</button>
                 <button class="icon-button" title=move ||ui.lang.t("前进") aria-label=move ||ui.lang.t("前进")
-                    disabled=move ||status.get()["forward"]!=true on:click=move |_|browser.run("forward")>{icon("chevron")}</button>
+                    disabled=move ||status.get()["forward"]!=true on:click=move |_|browser.run("forward")>{icon("forward")}</button>
                 <button class="icon-button" title=move ||ui.lang.t("重新加载网页") aria-label=move ||ui.lang.t("重新加载网页")
                     disabled=move ||!browser.created.get() on:click=move |_|browser.run("reload")>{move ||icon(if status.get()["loading"]==true{"spinner"}else{"refresh"})}</button>
                 <button class="icon-button" title=move ||ui.lang.t("批注网页元素") aria-pressed=move ||aria(browser.picking.get())

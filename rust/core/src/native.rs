@@ -25,7 +25,7 @@ pub fn write_text(path: &Path, content: &str) -> io::Result<()> {
     atomic_write(path, |file| file.write_all(content.as_bytes()))
 }
 
-pub(crate) fn atomic_write(
+pub fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<()> {

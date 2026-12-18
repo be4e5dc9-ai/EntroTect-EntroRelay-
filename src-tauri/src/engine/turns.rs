@@ -18,6 +18,7 @@ use uuid::Uuid;
 const PAUSE: Duration = Duration::from_secs(10);
 
 struct Input {
+    files: Value,
     text: String,
     submission: Option<String>,
     ready: Option<oneshot::Sender<Result<(), String>>>,
@@ -33,6 +34,7 @@ impl Input {
 
 struct Running<'a> {
     desk: &'a Engine,
+    delivery: &'a super::attachments::Delivery,
     id: String,
     engine: Harness,
     connection: Arc<Connection>,
@@ -54,8 +56,13 @@ impl Engine {
         id: &str,
         text: &str,
         submission: Option<&str>,
+        files: &Value,
     ) -> Result<Value> {
-        let text = text.trim();
+        let text = if text.trim().is_empty() && !rows(files).is_empty() {
+            "请查看附件"
+        } else {
+            text.trim()
+        };
         if text.is_empty() {
             bail!("请输入任务内容");
         }
@@ -63,12 +70,19 @@ impl Engine {
             bail!("请选择一条斜杠命令");
         }
         let chat = self.store().get(id)?;
+        if slash(text).is_some() && !rows(files).is_empty() {
+            bail!("请分开发送斜杠命令和附件")
+        }
         if submission.is_some_and(|value| chat["lastSubmission"] == value) {
             return Ok(Value::Null);
+        }
+        if chat["uncertain"] == true {
+            bail!("上次任务的执行结果未知，请在上下文中核对后继续。")
         }
         if chat["workspaceMissing"] == true || !Path::new(field(&chat, "workspace")?).is_dir() {
             bail!("项目目录已不存在，请点击项目目录按钮重新选择");
         }
+        self.allowance(&chat, text)?;
         let engine = Harness::parse(&chat["harness"])?;
         let (done, _) = watch::channel(false);
         let turn = Arc::new(Turn {
@@ -83,6 +97,7 @@ impl Engine {
         let (sender, ack) = oneshot::channel();
         let service = self.clone();
         let input = Input {
+            files: files.clone(),
             text: text.into(),
             submission: submission.map(str::to_owned),
             ready: Some(sender),
@@ -121,19 +136,49 @@ impl Engine {
 
     async fn run(&self, mut chat: Value, engine: Harness, mut input: Input, turn: Arc<Turn>) {
         let id = text(&chat["id"]).to_owned();
+        if chat["branchHidden"] == true {
+            chat["branchHidden"] = json!(false);
+            if let Err(e) = self.store().save_branch(chat.clone()) {
+                input.signal(Err(e.to_string()));
+                return;
+            }
+        }
         let initial = chat.clone();
-        let task = self
+        let mut task = self
             .run_turn(&mut chat, engine, &mut input, turn.clone())
             .await;
+        if input.ready.is_some()
+            && !turn.cancel.is_cancelled()
+            && initial["canonicalRevision"] == initial["revision"]
+            && initial["canonicalPath"].is_string()
+            && task.as_ref().err().is_some_and(super::handoff::missing)
+        {
+            let _ = self.release(&id).await;
+            chat = initial.clone();
+            chat["bindings"][engine.id()] = Value::Null;
+            task = self
+                .run_turn(&mut chat, engine, &mut input, turn.clone())
+                .await;
+        }
         let error = task.as_ref().err().map(ToString::to_string);
         if input.ready.is_some() {
-            let cancelled = turn.cancel.is_cancelled();
             chat = initial;
-            input.signal(if cancelled || error.is_none() {
-                Ok(())
-            } else {
-                Err(error.clone().unwrap())
-            });
+        } else if error.as_deref().is_some_and(|e| {
+            let reason = e.to_ascii_lowercase();
+            [
+                "connection closed",
+                "broken pipe",
+                "timed out",
+                "rpc timeout",
+                "超时",
+                "连接已关闭",
+                "进程意外退出",
+            ]
+            .iter()
+            .any(|s| reason.contains(s))
+        }) && !turn.cancel.is_cancelled()
+        {
+            chat["uncertain"] = json!(true);
         }
         if task.is_err() {
             let _ = self.release(&id).await;
@@ -156,6 +201,10 @@ impl Engine {
         ) {
             self.diagnostic(&id, failure.to_string());
         }
+        input.signal(match error {
+            Some(e) if !turn.cancel.is_cancelled() => Err(e),
+            _ => Ok(()),
+        });
     }
 
     async fn run_turn(
@@ -167,6 +216,8 @@ impl Engine {
     ) -> Result<()> {
         let recover =
             engine == Harness::Codex && chat["state"] == "error" && slash(&input.text).is_none();
+        let overflow =
+            agent::overflow(&chat["error"]) || text(&chat["error"]).contains("上下文已满");
         chat.as_object_mut().unwrap().remove("turnMetrics");
         self.state(chat, "starting", None)?;
         let id = field(chat, "id")?.to_owned();
@@ -189,15 +240,48 @@ impl Engine {
         if compact && revision == 0 && engine.agent() {
             bail!("请先开始对话，再压缩上下文");
         }
-        if revision > 0 && self.context.binding(chat, engine).is_none() {
+        let budget = self.allowance(chat, &input.text)?;
+        let previous = self.context.binding(chat, engine);
+        let used = chat["contextUsage"]["usedTokens"]
+            .as_u64()
+            .or_else(|| chat["bindings"][engine.id()]["estimate"].as_u64())
+            .unwrap_or_default() as usize;
+        let mut replay =
+            previous.is_none() || chat["bindings"][engine.id()]["replayAttachments"] == true;
+        let mut delivery = self.delivery(
+            chat,
+            engine,
+            &input.text,
+            &input.files,
+            budget,
+            replay && command.is_none(),
+        );
+        if revision > 0
+            && (previous.is_none()
+                || command.is_none()
+                    && (overflow || used + delivery.reserve > budget || chat["rebuild"] == true))
+        {
             self.context.prepare(chat, engine, None).await?;
-            chat["bindings"][engine.id()] = self.context.seed(chat, engine).await?;
-        }
-        if recover && self.context.recover_codex(chat)? {
+            if recover {
+                self.context.recover_codex(chat)?;
+            }
             self.release(&id).await?;
-            chat["bindings"][engine.id()] = self.context.seed(chat, engine).await?;
-            chat.as_object_mut().unwrap().remove("contextUsage");
-            self.diagnostic(&id, "已从原会话压缩后的上下文恢复 Codex 续聊。");
+            replay = command.is_none();
+            chat["bindings"][engine.id()]["delivered"] = json!([]);
+            delivery = self.delivery(chat, engine, &input.text, &input.files, budget, replay);
+            chat["attachmentReserve"] = json!(delivery.reserve);
+            chat["forceShrink"] = json!(overflow || used + delivery.reserve > budget);
+            let source = chat.clone();
+            self.handoff(chat, &source, engine, &input.text, true)
+                .await?;
+            for key in [
+                "contextUsage",
+                "attachmentReserve",
+                "forceShrink",
+                "rebuild",
+            ] {
+                chat.as_object_mut().unwrap().remove(key);
+            }
         }
         if headless && self.context.binding(chat, engine).is_none() {
             chat["bindings"][engine.id()] = self.context.create_headless(chat).await?;
@@ -217,7 +301,7 @@ impl Engine {
         }
         let (connection, mut events) = if headless {
             self.runtime()
-                .launch(chat, engine, Mode::Turn, Some(&input.text))
+                .launch(chat, engine, Mode::Turn, Some(&delivery.text))
                 .await?
         } else {
             let mut connection = self.resident(chat, engine, false).await?;
@@ -243,7 +327,39 @@ impl Engine {
             let events = connection.rpc.subscribe();
             (connection, events)
         };
-        let binding = self.context.binding(chat, engine);
+        // Kimi retains the tool registry in a resumed native session.
+        // Re-seed from the last canonical snapshot only when that registry
+        // changes. Keep the workbench conversation and its full display log.
+        let mut binding = self.context.binding(chat, engine);
+        if engine == Harness::Kimi {
+            let stamp = &connection.extension_stamp;
+            if let Some(prior) = binding.as_ref() {
+                if revision > 0 && prior["extensionStamp"].as_str().is_some_and(|s| s != stamp) {
+                    self.context.prepare(chat, engine, None).await?;
+                    let source = chat.clone();
+                    self.handoff(chat, &source, engine, &input.text, true)
+                        .await?;
+                    binding = self.context.binding(chat, engine);
+                    delivery = self.delivery(
+                        chat,
+                        engine,
+                        &input.text,
+                        &input.files,
+                        budget,
+                        command.is_none(),
+                    );
+                }
+            }
+        }
+        if connection
+            .agent
+            .as_ref()
+            .is_some_and(|agent| !agent.supports_images())
+            && !delivery.images.is_empty()
+        {
+            delivery.skip_images();
+        }
+        chat["attachmentWarnings"] = json!(delivery.notices);
         let previous = binding.as_ref().and_then(|row| nonempty(&row["sessionId"]));
         let mut session = previous
             .map(str::to_owned)
@@ -413,6 +529,7 @@ impl Engine {
         let mut binding = binding.unwrap_or_else(|| json!({}));
         binding["sessionId"] = json!(session);
         binding["revision"] = json!(revision);
+        binding["extensionStamp"] = json!(connection.extension_stamp);
         if engine.agent() {
             binding["location"] = json!(connection.location);
         }
@@ -432,8 +549,19 @@ impl Engine {
             json!({"id":input_id,"kind":"command","commandName":name,"input":args,"text":"",
             "status":"running","harness":engine,"time":now_ms()})
         } else {
-            json!({"id":input_id,"kind":"user","text":input.text,"harness":engine,"time":now_ms()})
+            json!({"id":input_id,"kind":"user","revision":chat["revision"],"attachments":input.files,"text":input.text,"harness":engine,"time":now_ms()})
         };
+        if command.is_none() {
+            let mut active = rows(&chat["activeAttachments"]).to_vec();
+            for file in rows(&input.files) {
+                let mut f = file.clone();
+                f["promptHash"] = json!(super::attachments::digest(input.text.as_bytes()));
+                active.retain(|prior| prior["hash"] != f["hash"]);
+                active.push(f);
+            }
+            chat["activeAttachments"] = json!(active);
+            chat["bindings"][engine.id()]["replayAttachments"] = json!(false);
+        }
         self.insert(&id, item.clone())?;
         if let Some(submission) = &input.submission {
             chat["lastSubmission"] = json!(submission);
@@ -460,6 +588,7 @@ impl Engine {
         input.signal(Ok(()));
         let mut running = Running {
             desk: self,
+            delivery: &delivery,
             id: id.clone(),
             engine,
             connection: connection.clone(),
@@ -485,12 +614,12 @@ impl Engine {
         let mut result = match engine {
             Harness::Deepseek => {
                 running
-                    .deepseek(&mut events, chat, &input.text, command.as_ref())
+                    .deepseek(&mut events, chat, &delivery.text, command.as_ref())
                     .await
             }
             Harness::Zcode => {
                 running
-                    .zcode(&mut events, chat, &input.text, command.as_ref())
+                    .zcode(&mut events, chat, &delivery.text, command.as_ref())
                     .await
             }
             Harness::Codex => {
@@ -498,7 +627,6 @@ impl Engine {
                     .codex(
                         &mut events,
                         chat,
-                        &input.text,
                         command.as_ref(),
                         selected.as_deref(),
                         effort.or(default_effort).as_deref(),
@@ -510,7 +638,6 @@ impl Engine {
                     .acp(
                         &mut events,
                         chat,
-                        &input.text,
                         &mut agent_session,
                         selected.as_deref(),
                         effort.as_deref(),
@@ -536,11 +663,15 @@ impl Engine {
                 running.record(chat, &frame).await?;
             }
         }
+        let unconfirmed_compaction =
+            engine == Harness::Kimi && compact && (result.is_err() || turn.cancel.is_cancelled());
         if let Some(mut item) = running.command_item.take() {
             if item["status"] == "running" || result.is_err() {
                 item["status"] = json!(if result.is_ok() { "done" } else { "error" });
             }
-            if compact && result.is_ok() && item["text"] == "" {
+            if unconfirmed_compaction && turn.cancel.is_cancelled() {
+                item["text"] = json!("已停止等待 Kimi Code 保存压缩摘要");
+            } else if compact && result.is_ok() && (item["text"] == "" || engine == Harness::Kimi) {
                 item["text"] = json!(format!("{} 已结束上下文压缩", engine.label()));
             }
             if let Err(error) = &result {
@@ -596,11 +727,19 @@ impl Engine {
             }
         }
         if let Some(usage) = running.projection.context.take() {
+            if usage["windowTokens"].as_u64().is_some_and(|n| n > 0) {
+                let model = nonempty(&chat["modelId"]).unwrap_or_else(|| text(&usage["modelId"]));
+                let key = format!("{}|{}", engine.id(), model);
+                chat["reportedWindows"][key] = usage["windowTokens"].clone();
+            }
             chat["contextUsage"] = usage;
         }
-        if !local && chat["bindings"][engine.id()]["sessionId"].is_string() {
+        if !local
+            && !unconfirmed_compaction
+            && chat["bindings"][engine.id()]["sessionId"].is_string()
+        {
             let prompt = if !turn.cancel.is_cancelled() && result.is_ok() && command.is_none() {
-                Some(input.text.as_str())
+                Some(delivery.text.as_str())
             } else {
                 None
             };
@@ -617,6 +756,52 @@ impl Engine {
                         report["cached"].as_u64(),
                     );
                 }
+            }
+        }
+        if result.is_ok() && !turn.cancel.is_cancelled() {
+            if command.as_ref().is_some_and(|(name, _)| {
+                matches!(name.as_str(), "undo" | "clear" | "reset" | "rewind" | "new")
+            }) {
+                chat["historyBoundary"] = json!(true);
+                chat["activeAttachments"] = json!([]);
+                if command
+                    .as_ref()
+                    .is_some_and(|(name, _)| matches!(name.as_str(), "undo" | "rewind"))
+                {
+                    self.restore_prior_attachments(chat)?;
+                }
+            }
+            if compact && chat["canonicalRevision"] == chat["revision"] {
+                self.filter_attachments(chat)?;
+            }
+            if command.is_none() {
+                let mut confirmed = rows(&chat["bindings"][engine.id()]["delivered"]).to_vec();
+                for hash in &delivery.sent {
+                    if !confirmed.contains(hash) {
+                        confirmed.push(hash.clone());
+                    }
+                }
+                chat["bindings"][engine.id()]["delivered"] = json!(confirmed);
+            }
+        } else if !local {
+            chat["bindings"][engine.id()]["replayAttachments"] = json!(true);
+            self.stamp_outcome(
+                chat,
+                engine,
+                if turn.cancel.is_cancelled() {
+                    "cancelled"
+                } else {
+                    "error"
+                },
+                &delivery.text,
+            )?;
+        }
+        if !local && chat["canonicalRevision"] == chat["revision"] {
+            if !rows(&chat["activeAttachments"]).is_empty() && !compact {
+                self.filter_attachments(chat)?;
+            }
+            if let Err(e) = self.checkpoint(chat).await {
+                self.diagnostic(&id, e.to_string());
             }
         }
         chat["turnMetrics"] = running.projection.metrics.finish(elapsed);
@@ -1062,7 +1247,6 @@ impl Running<'_> {
         &mut self,
         events: &mut broadcast::Receiver<Event>,
         chat: &mut Value,
-        input: &str,
         session: &mut Value,
         model: Option<&str>,
         effort: Option<&str>,
@@ -1075,9 +1259,17 @@ impl Running<'_> {
             .await?;
         let rpc = agent.rpc.clone();
         let id = self.session.clone();
+        let compaction = if self.engine == Harness::Kimi && self.compact {
+            Some(
+                history::kimi_tail(&self.connection.location, field(chat, "workspace")?, &id)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let prompt = rpc.request(
             "session/prompt",
-            json!({"sessionId":id,"prompt":[{"type":"text","text":input}]}),
+            json!({"sessionId":id,"prompt":self.delivery.blocks(false)}),
             TURN_TIMEOUT,
         );
         tokio::pin!(prompt);
@@ -1092,6 +1284,15 @@ impl Running<'_> {
                 reply=&mut prompt=>{
                     let reply=reply?;
                     if reply["stopReason"]=="cancelled"&&!cancel.is_cancelled(){bail!("原生任务已取消");}
+                    if let Some(file)=compaction {
+                        tokio::select! {
+                            result=history::wait_kimi_summary(file)=>result?,
+                            _=cancel.cancelled()=>{
+                                rpc.notify("session/cancel",json!({"sessionId":id})).await?;
+                                return Ok(false);
+                            }
+                        }
+                    }
                     return Ok(true);
                 }
                 reply=self.recv(events,chat)=>{let _=reply?;}
@@ -1104,7 +1305,6 @@ impl Running<'_> {
         &mut self,
         events: &mut broadcast::Receiver<Event>,
         chat: &mut Value,
-        input: &str,
         command: Option<&(String, String)>,
         model: Option<&str>,
         effort: Option<&str>,
@@ -1124,7 +1324,7 @@ impl Running<'_> {
                 "review/start"
             }
             _ => {
-                params["input"] = json!([{"type":"text","text":input}]);
+                params["input"] = self.delivery.blocks(true);
                 if let Some(model) = model {
                     params["model"] = json!(model);
                 }

@@ -64,7 +64,7 @@ impl Message {
                         "arguments":portable_text(&input),"time":time,
                     });
                     if matches!(state["status"].as_str(), Some("completed" | "error")) {
-                        let result = state.get("output").filter(|value| !value.is_null()).unwrap_or(&state["error"]);
+                        tool["status"]=state["status"].clone(); let result = state.get("output").filter(|value| !value.is_null()).unwrap_or(&state["error"]);
                         tool["output"] = json!(portable_text(result));
                     }
                     if let Some(end) = state["time"].get("end") {
@@ -234,9 +234,11 @@ pub(super) fn encode(context: &Value) -> Vec<Value> {
                         .ok()
                         .filter(Value::is_object)
                         .unwrap_or_else(|| json!({"input":args}));
-                    json!({"type":"tool","callID":entry["callId"],"tool":entry["name"],
+                    if matches!(entry["status"].as_str(),Some("error"|"failed"|"cancelled"|"interrupted")){
+                    json!({"type":"tool","callID":entry["callId"],"tool":entry["name"],"state":{"status":"error","input":input,"error":entry["output"],"time":span}})
+                    }else{ json!({"type":"tool","callID":entry["callId"],"tool":entry["name"],
                     "state":{"status":"completed","input":input,"output":entry["output"],
-                        "time":{"start":time,"end":entry.get("endedAt").unwrap_or(time)}}})
+                        "time":{"start":time,"end":entry.get("endedAt").unwrap_or(time)}}})}
                 } else {
                     return None;
                 };

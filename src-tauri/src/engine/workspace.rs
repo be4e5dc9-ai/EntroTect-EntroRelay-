@@ -238,6 +238,38 @@ impl Workspace {
         value
     }
 
+    pub async fn overview(&self, workspace: &str) -> Result<Value> {
+        let mut status = self.status(workspace).await?;
+        let Some(rows) = status["changes"].as_array_mut() else { return Ok(status) };
+        // One bounded Git call for the whole tree, only when tracked files changed.
+        if rows.iter().any(|row| row["index"] != "?") {
+            if let Ok(stats) = output(&root(workspace)?, &[
+                "diff", "--no-ext-diff", "--no-textconv", "--relative", "--numstat", "-z", "HEAD", "--", "."
+            ]).await {
+                let mut fields = stats.split_terminator('\0');
+                let mut counts = HashMap::new();
+                while let Some(entry) = fields.next() {
+                    let mut parts = entry.splitn(3, '\t');
+                    let (Some(plus), Some(minus), Some(mut path)) = (parts.next(),parts.next(),parts.next()) else { break };
+                    if path.is_empty() {
+                        let (Some(_from), Some(to)) = (fields.next(), fields.next()) else { break };
+                        path = to;
+                    }
+                    if let (Ok(a),Ok(d)) = (plus.parse::<u64>(),minus.parse::<u64>()) {
+                        counts.insert(path, (a,d));
+                    }
+                }
+                for row in rows {
+                    if let Some(&(a,d)) = row["path"].as_str().and_then(|p|counts.get(p)) {
+                        row["added"] = json!(a);
+                        row["removed"] = json!(d);
+                    }
+                }
+            }
+        }
+        Ok(status)
+    }
+
     pub async fn status(&self, workspace: &str) -> Result<Value> {
         let root = root(workspace)?;
         let result = match git(&root, &["rev-parse", "--show-toplevel"], 32768).await {

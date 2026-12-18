@@ -6,9 +6,9 @@
 
 EntroTect is a Tauri 2 desktop app that lets you choose the Harness and model independently for each chat. Its built-in context engine, EntroRelay, stores chat history and prepares the context for resuming a chat with another Harness in the workspace.
 
-**0.9.0 Beta 1** supports **Windows x64** with English and Simplified Chinese interfaces.
+**0.9.2 Beta 1** supports **Windows x64** with English and Simplified Chinese interfaces.
 
-[Download the beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.0-beta.1) · [Changelog](CHANGELOG.en.md) · [Report an issue](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
+[Download the beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.2-beta.1) · [Changelog](CHANGELOG.en.md) · [Report an issue](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
 ![EntroTect 0.9.0 Beta 1 demo workspace with chat activity and file preview](docs/images/workspace-0.9.0-beta.1.en.png)
 
@@ -19,6 +19,10 @@ EntroTect is a Tauri 2 desktop app that lets you choose the Harness and model in
 - View native tool calls, reasoning, slash commands, and permission requests as the Harness exposes them.
 - Open file references at their line numbers. Browse images, Git diffs, and HTTP, HTTPS, or localhost pages in the sidebar.
 - Start selected Harnesses with the app, reuse compatible processes between turns, and pause with native cancellation.
+
+### Skills and MCP (development builds)
+
+Open **Skills** or **MCP** in Settings and connections. Right-click a project and select **Manage project extensions** to override its assignments. The [extension guide](docs/extensions.md#skills-and-mcp-in-english) covers installation, updates and source conflicts.
 
 ## Supported Harnesses
 
@@ -49,6 +53,12 @@ EntroTect uses the system WebView2 Runtime. Keep the `runtimes` directory and li
 The installer carries a Tauri signature for in-app updates. Windows Authenticode publisher signing is currently unavailable.
 
 ## How EntroRelay resumes a chat
+
+Open **Context** above the composer to inspect the latest handoff or choose **Branch, rewind and merge**. Files stay untouched by default. Preview changes and select individual files to restore. Earlier chats can only use existing checkpoints.
+
+- Choose a summary model under **Settings → General → Context handoff**. Summarization defaults to the source API model and may incur charges. Local trimming takes over when a separate call is unavailable.
+- Through read-only MCP tools, models can search other active chats in the same project, including pre-compaction messages and tool outputs. Active attachments may cross providers with the next turn after switching. Consider sensitive data in project history and files.
+- Use **+** to attach files or paste an image. The local profile retains originals and a bounded set of project file versions. The composer flags skipped attachments.
 
 ```mermaid
 flowchart LR

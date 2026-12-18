@@ -17,6 +17,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub struct History {
     pub archive: Vec<Value>,
@@ -26,6 +29,7 @@ pub struct History {
     pub turn: Option<i64>,
     pub last_prompt: Option<(String, i64)>,
     pub busy: bool,
+    pub opaque: bool,
 }
 
 pub fn portable_text(value: &Value) -> String {
@@ -64,8 +68,10 @@ fn arguments(entry: &Value) -> Value {
         .unwrap_or_else(|| json!({"input":entry["arguments"]}))
 }
 
-fn fingerprint(value: &Value) -> String {
-    format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
+fn fingerprint(value: &impl serde::Serialize) -> Result<String> {
+    let mut digest = Sha256::new();
+    serde_json::to_writer(&mut digest, value)?;
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn canonical(value: &Value) -> Value {
@@ -218,20 +224,29 @@ pub async fn codex_read(client: &Connection, id: &str) -> Result<History> {
                 codex_item(&mut history.retained, &mut retained_calls, item, time);
             }
             "compacted" => {
+                history.opaque = item["encrypted_content"].is_string()
+                    || rows(&item["replacement_history"])
+                        .iter()
+                        .any(|i| i["encrypted_content"].is_string() && i["type"] == "compaction");
                 retained_calls.clear();
                 history.retained.clear();
                 if let Some(replacement) = item["replacement_history"].as_array() {
                     for item in replacement {
                         codex_item(&mut history.retained, &mut retained_calls, item, time);
                     }
-                } else if let Some(message) = nonempty(&item["message"]) {
-                    history.retained.push(json!({"role":"assistant","text":format!("之前的会话摘要\n{message}"),"time":time}));
+                }
+                if history.retained.is_empty() {
+                    if let Some(message) = nonempty(&item["message"]) {
+                        history.retained.push(json!({"role":"assistant","text":format!("之前的会话摘要\n{message}"),"time":time}));
+                    } else if !history.opaque {
+                        bail!("Codex 压缩记录缺少可恢复的摘要");
+                    }
                 }
             }
             _ => {}
         }
     }
-    history.checkpoint = json!({"version":format!("{:x}",Sha256::digest(raw.as_bytes())),"content":fingerprint(&json!([history.archive,history.retained]))});
+    history.checkpoint = json!({"version":format!("{:x}",Sha256::digest(raw.as_bytes())),"content":fingerprint(&[&history.archive,&history.retained])?});
     Ok(history)
 }
 
@@ -249,6 +264,19 @@ pub async fn codex_seed(
     let agent = connection.agent.as_ref().context("Codex 尚未就绪")?;
     let session = agent.open(cwd, None, model).await?;
     let id = field(&session, "id")?;
+    codex_inject(connection, id, entries).await?;
+    connection
+        .rpc
+        .request(
+            "thread/name/set",
+            json!({"threadId":id,"name":title}),
+            Duration::from_secs(15),
+        )
+        .await?;
+    Ok(id.to_owned())
+}
+
+pub async fn codex_inject(connection: &Connection, id: &str, entries: &[Value]) -> Result<()> {
     let mut items = Vec::new();
     for entry in completed(entries) {
         if let Some(role) = nonempty(&entry["role"]) {
@@ -266,15 +294,7 @@ pub async fn codex_seed(
             OPEN_TIMEOUT,
         )
         .await?;
-    connection
-        .rpc
-        .request(
-            "thread/name/set",
-            json!({"threadId":id,"name":title}),
-            Duration::from_secs(15),
-        )
-        .await?;
-    Ok(id.to_owned())
+    Ok(())
 }
 
 fn kimi_bucket(workspace: &str) -> String {
@@ -350,6 +370,107 @@ fn kimi_directory(home: &Path, cwd: &str, id: &str) -> Result<PathBuf> {
     matches.pop().context("找不到 Kimi Code 会话目录")
 }
 
+// Native compaction counts messages, not text/tool blocks. Keep ranges into the
+// archive so a later tool result is visible without replaying discarded turns.
+enum KimiSlot {
+    Message {
+        user: bool,
+        entries: std::ops::Range<usize>,
+    },
+    Summary(Value),
+    Hidden,
+}
+
+impl KimiSlot {
+    fn compact(active: &mut Vec<Self>, record: &Value, at: i64) -> Result<()> {
+        // contextSummary may include runtime instructions and local log paths.
+        let summary = &record["summary"];
+        let legacy = portable_text(&summary["content"]);
+        let content = nonempty(summary)
+            .or_else(|| (!legacy.trim().is_empty()).then_some(legacy.as_str()))
+            .or_else(|| nonempty(&record["contextSummary"]))
+            .context("Kimi Code 压缩记录缺少可恢复的摘要")?;
+        let marker = Self::Summary(
+            json!({"role":"assistant","text":format!("之前的会话摘要\n{content}"),"time":at}),
+        );
+        if let Some(count) = record["keptUserMessageCount"].as_u64() {
+            active.retain(|v| matches!(v, Self::Message { user: true, .. }));
+            let keep = active.len().min(count as usize);
+            let head = keep.min(record["keptHeadUserMessageCount"].as_u64().unwrap_or(0) as usize);
+            active.drain(head..active.len() - (keep - head));
+            active.push(marker);
+        } else {
+            let count = record["compactedCount"]
+                .as_u64()
+                .or_else(|| record["count"].as_u64())
+                .context("Kimi Code 压缩记录缺少消息边界")?;
+            active.splice(..active.len().min(count as usize), [marker]);
+        }
+        Ok(())
+    }
+
+    fn undo(active: &mut Vec<Self>, mut turns: u64) {
+        while turns > 0 {
+            match active.last() {
+                None | Some(Self::Summary(_)) => break,
+                Some(Self::Message { user: true, .. }) => turns -= 1,
+                _ => {}
+            }
+            active.pop();
+        }
+    }
+}
+
+// Kimi acknowledges /compact before the summary is durable. Observe only
+// records appended after this command, including writes split across polls.
+pub async fn kimi_tail(home: &Path, cwd: &str, id: &str) -> Result<tokio::fs::File> {
+    use tokio::io::AsyncSeekExt;
+    let path = kimi_directory(home, cwd, id)?.join("agents/main/wire.jsonl");
+    let mut file = tokio::fs::File::open(path).await?;
+    file.seek(io::SeekFrom::End(0)).await?;
+    Ok(file)
+}
+
+pub async fn wait_kimi_summary(file: tokio::fs::File) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut started = false;
+    let mut applied = false;
+    let begin = tokio::time::Instant::now();
+    loop {
+        let size = reader.read_until(b'\n', &mut line).await?;
+        if size == 0 {
+            if !started && begin.elapsed() >= Duration::from_secs(5) {
+                bail!("Kimi Code 未开始压缩，已保留之前的上下文");
+            }
+            if begin.elapsed() >= Duration::from_secs(180) {
+                bail!("等待 Kimi Code 保存压缩摘要超时，已保留之前的上下文");
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            continue;
+        }
+        if line.last() != Some(&b'\n') {
+            continue;
+        }
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            let event: Value = serde_json::from_slice(&line)?;
+            if nonempty(&event["agentId"]).is_none_or(|v| v == "main") {
+                match text(&event["type"]) {
+                    "full_compaction.begin" => started = true,
+                    "full_compaction.cancel" => bail!("Kimi Code 压缩已取消"),
+                    "context.apply_compaction" if !started => return Ok(()),
+                    "context.apply_compaction" => applied = true,
+                    "full_compaction.complete" if applied => return Ok(()),
+                    "full_compaction.complete" => bail!("Kimi Code 压缩结束但未保存摘要"),
+                    _ => {}
+                }
+            }
+        }
+        line.clear();
+    }
+}
+
 pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
     let directory = kimi_directory(home, cwd, id)?;
     let raw = optional_file(&directory.join("state.json"))?
@@ -365,12 +486,32 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
     let mut turn = -1;
     let mut prompt = None;
     let mut calls = HashMap::new();
+    let mut users = HashSet::new();
+    let mut active = Vec::new();
     for record in wire.lines().filter(|row| !row.trim().is_empty()) {
         let record: Value = serde_json::from_str(record)?;
+        if nonempty(&record["agentId"]).is_some_and(|agent| agent != "main") {
+            continue;
+        }
         if let Some(id) = record["turnId"].as_i64() {
             turn = turn.max(id);
         }
         match text(&record["type"]) {
+            "context.apply_compaction" | "context.clear" | "context.undo" => {
+                calls.clear();
+                match text(&record["type"]) {
+                    "context.clear" => active.clear(),
+                    "context.undo" => {
+                        KimiSlot::undo(&mut active, record["count"].as_u64().unwrap_or(0))
+                    }
+                    _ => KimiSlot::compact(
+                        &mut active,
+                        &record,
+                        record["time"].as_i64().unwrap_or(at),
+                    )?,
+                }
+                continue;
+            }
             "turn.prompt" if record["agentId"] == "main" => {
                 result.busy = true;
                 if let Some(time) = record["time"].as_i64() {
@@ -415,6 +556,20 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
             "context.append_message" => &record["message"],
             _ => continue,
         };
+        let meta = &record["message"]["meta"];
+        if message["role"] == "user" {
+            // Kimi 2.5 emits both the persisted input and a display event.
+            if nonempty(&meta["userMessageId"])
+                .or_else(|| nonempty(&message["id"]))
+                .is_some_and(|id| !users.insert(id.to_owned()))
+            {
+                continue;
+            }
+            if message["origin"]["kind"] == "injection" || meta["origin"]["kind"] == "injection" {
+                active.push(KimiSlot::Hidden);
+                continue;
+            }
+        }
         let time = record["time"].as_i64().unwrap_or(at);
         let blocks = rows(&message["content"]);
         let values = blocks
@@ -424,6 +579,7 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
             .collect::<Vec<_>>();
         let value = values.join("\n");
         if message["role"] == "tool" {
+            active.push(KimiSlot::Hidden);
             if let Some(index) = calls.get(text(&message["toolCallId"])).copied() {
                 let row: &mut Value = &mut result.archive[index];
                 row["output"] = if values.is_empty() {
@@ -432,12 +588,16 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
                     json!(value)
                 };
                 row["endedAt"] = json!(time);
+                if message["isError"] == true || message["is_error"] == true {
+                    row["status"] = json!("error");
+                }
             }
             continue;
         }
         if !matches!(text(&message["role"]), "user" | "assistant") {
             continue;
         }
+        let start = result.archive.len();
         let thought = blocks
             .iter()
             .filter(|part| part["type"] == "think")
@@ -465,14 +625,26 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
                 }
             }
         }
+        active.push(KimiSlot::Message {
+            user: message["role"] == "user",
+            entries: start..result.archive.len(),
+        });
     }
     let mut version = Sha256::new();
     version.update(raw.as_bytes());
     version.update([0]);
     version.update(wire.as_bytes());
     result.turn = Some(turn);
-    result.checkpoint = json!({"version":format!("{:x}",version.finalize()),"content":fingerprint(&json!(result.archive)),"turnId":turn});
-    result.retained = result.archive.clone();
+    for slot in active {
+        match slot {
+            KimiSlot::Message { entries, .. } => {
+                result.retained.extend_from_slice(&result.archive[entries])
+            }
+            KimiSlot::Summary(entry) => result.retained.push(entry),
+            KimiSlot::Hidden => {}
+        }
+    }
+    result.checkpoint = json!({"version":format!("{:x}",version.finalize()),"content":fingerprint(&[&result.archive,&result.retained])?,"turnId":turn});
     Ok(result)
 }
 
@@ -538,7 +710,7 @@ pub fn kimi_seed(home: &Path, cwd: &str, title: &str, entries: &[Value]) -> Resu
             wire.push(json!({"type":"context.append_message","message":{"role":"assistant","content":[],"toolCalls":[
                 {"type":"function","id":entry["callId"],"function":{"name":entry["name"],"arguments":arguments(entry).to_string()}}]}}));
             wire.push(json!({"type":"context.append_message","message":{"role":"tool","content":[{"type":"text","text":entry["output"]}],
-                "toolCalls":[],"toolCallId":entry["callId"]}}));
+                "toolCalls":[],"isError":matches!(text(&entry["status"]),"error"|"failed"|"cancelled"|"interrupted"),"toolCallId":entry["callId"]}}));
         }
         if !user {
             response = true;
@@ -660,6 +832,10 @@ pub fn opencode_read(path: &Path, id: &str) -> Result<History> {
             parts.entry(message).or_default().push(part);
         }
     }
+    let mut offsets = HashMap::new();
+    let mut markers = HashMap::new();
+    let mut compacted = None;
+    let mut pruned = Vec::new();
     {
         let mut query =
             tx.prepare("SELECT id,data FROM message WHERE session_id=?1 ORDER BY time_created,id")?;
@@ -676,6 +852,16 @@ pub fn opencode_read(path: &Path, id: &str) -> Result<History> {
             if !matches!(role, "user" | "assistant") {
                 continue;
             }
+            offsets.insert(message.clone(), result.archive.len());
+            if role == "user" {
+                if let Some(marker) = parts.iter().find(|part| part["type"] == "compaction") {
+                    let tail = nonempty(&marker["tail_start_id"])
+                        .or_else(|| nonempty(&marker["tailStartID"]))
+                        .map(str::to_owned);
+                    markers.insert(message, (result.archive.len(), tail));
+                    continue;
+                }
+            }
             let time = info["time"]["created"].as_i64().unwrap_or(created);
             let is_text = |part: &Value| {
                 part["type"] == "text"
@@ -689,6 +875,29 @@ pub fn opencode_read(path: &Path, id: &str) -> Result<History> {
                 .map(|part| text(&part["text"]))
                 .collect::<Vec<_>>()
                 .join("\n");
+            if role == "assistant" && info["summary"] == true {
+                // A failed/cancelled compaction must not hide the last valid window.
+                if info["error"].is_null()
+                    && nonempty(&info["finish"]).is_some()
+                    && !text_value.trim().is_empty()
+                {
+                    let (end, tail) = markers
+                        .get(text(&info["parentID"]))
+                        .context("OpenCode 压缩记录缺少对应的消息边界")?;
+                    let start = match tail {
+                        Some(id) => *offsets
+                            .get(id)
+                            .filter(|index| *index <= end)
+                            .context("OpenCode 压缩记录缺少保留的消息")?,
+                        None => *end,
+                    };
+                    compacted = Some((
+                        start,
+                        json!({"role":"assistant","text":format!("之前的会话摘要\n{text_value}"),"time":time}),
+                    ));
+                }
+                continue;
+            }
             let mut read_text = false;
             for part in parts {
                 if is_text(part) && !read_text {
@@ -709,11 +918,19 @@ pub fn opencode_read(path: &Path, id: &str) -> Result<History> {
                     && part["tool"].is_string()
                 {
                     let state = &part["state"];
+                    if state["status"] == "completed"
+                        && state["time"]["compacted"].as_u64().is_some_and(|n| n > 0)
+                    {
+                        pruned.push(result.archive.len());
+                    }
                     let mut item = json!({"kind":"tool","callId":part["callID"],"name":part["tool"],"arguments":state["input"].to_string(),
                         "time":state["time"]["start"].as_i64().unwrap_or(time),"endedAt":state["time"]["end"]});
                     match text(&state["status"]) {
                         "completed" => item["output"] = json!(portable_text(&state["output"])),
-                        "error" => item["output"] = json!(portable_text(&state["error"])),
+                        "error" => {
+                            item["status"] = json!("error");
+                            item["output"] = json!(portable_text(&state["error"]));
+                        }
                         _ => {}
                     }
                     result.archive.push(item);
@@ -721,8 +938,21 @@ pub fn opencode_read(path: &Path, id: &str) -> Result<History> {
             }
         }
     }
-    result.retained = result.archive.clone();
-    let hash = fingerprint(&json!(result.archive));
+    let start = if let Some((start, summary)) = compacted {
+        result.retained.push(summary);
+        start
+    } else {
+        0
+    };
+    let mut pruned = pruned.into_iter().filter(|i| *i >= start).peekable();
+    for (index, entry) in result.archive.iter().enumerate().skip(start) {
+        let mut entry = entry.clone();
+        if pruned.next_if_eq(&index).is_some() {
+            entry["output"] = json!("[旧工具输出已清除]");
+        }
+        result.retained.push(entry);
+    }
+    let hash = fingerprint(&[&result.archive, &result.retained])?;
     result.checkpoint = json!({"version":hash,"content":hash});
     Ok(result)
 }
@@ -808,12 +1038,11 @@ pub async fn opencode_seed(
     let mut messages = Vec::new();
     for (index, entry) in source.iter().enumerate() {
         let role = nonempty(&entry["role"]).unwrap_or("assistant");
-        let ordered = start + index as i64;
-        let message = opencode_id("msg", ordered);
-        let created = entry["time"]
-            .as_i64()
-            .filter(|value| *value > 0)
-            .unwrap_or(ordered);
+        // OpenCode sorts by creation time first. Give imports increasing
+        // native times even when a summary precedes an older retained tail.
+        // The source timestamps remain available in the canonical archive.
+        let created = start + index as i64;
+        let message = opencode_id("msg", created);
         let mut info = json!({"id":message,"sessionID":id,"role":role,"agent":"build"});
         if role == "user" {
             parent = message.clone();
@@ -838,10 +1067,21 @@ pub async fn opencode_seed(
                 "input":arguments(entry),"output":entry["output"],"title":entry["name"],"metadata":{},
                 "time":{"start":created,"end":created.max(entry["endedAt"].as_i64().unwrap_or(created))}}})
         };
+        if entry["kind"] == "tool"
+            && matches!(
+                text(&entry["status"]),
+                "error" | "failed" | "cancelled" | "interrupted"
+            )
+        {
+            let state = &mut part["state"];
+            state["status"] = json!("error");
+            state["error"] = entry["output"].clone();
+            state.as_object_mut().unwrap().remove("output");
+        }
         if synthetic && index == 0 {
             part["synthetic"] = json!(true);
         }
-        part["id"] = json!(opencode_id("prt", ordered));
+        part["id"] = json!(opencode_id("prt", created));
         part["sessionID"] = json!(id);
         part["messageID"] = json!(message);
         messages.push(json!({"info":info,"parts":[part]}));

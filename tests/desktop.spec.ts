@@ -220,10 +220,17 @@ test('desktop executes both native harnesses, switches context, pauses, and rest
     await expect(page.locator('.message.assistant')).toContainText('第一轮确认完成');
     const encrypted=await readFile(path.join(root,'credentials.v2.json'),'utf8');
     expect(encrypted).not.toContain('local-dpapi');
+    const activeSession = () => page.evaluate(async () =>
+      (await window.entrotect!.bootstrap()).conversations[0].bindings.deepseek?.sessionId);
+    const firstSession = await activeSession();
+    expect(firstSession).toBeTruthy();
     fixture.reply('第二轮 ZCode 已读到 ALPHA-731，新增 BETA-842。');
     await chooseModel(page, 'api:legacy-zcode:glm-5.3');
     await expect(page.getByRole('button',{name:'选择模型',exact:true})).toHaveAttribute('data-model', 'api:legacy-zcode:glm-5.3');
     await expect(page.locator('.active-harness')).toHaveText('DeepSeek Harness');
+    // Reconfiguring the provider must release the old SDK writer and resume
+    // the small existing session, even if the new window is unknown.
+    expect(await activeSession()).toBe(firstSession);
     await page.getByRole('textbox',{name:'任务输入'}).fill('新增 BETA-842，请继续。');
     const callsBeforeSwitch = fixture.requests.filter(request => request.path.endsWith('/chat/completions')).length;
     await page.getByRole('combobox',{name:'选择 Harness',exact:true}).selectOption('zcode');

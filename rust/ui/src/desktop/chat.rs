@@ -154,6 +154,7 @@ fn Message(ui: Ui, row: Memo<Option<Row>>) -> impl IntoView {
             <div class="message-heading">{header_icon}<strong>{move || if user{ui.lang.t("你")}else{title.to_owned()}}</strong>
                 <time>{time}</time>
             </div>
+            {move ||items(&item()["attachments"]).iter().map(|f|view!{<span class="relay-file">{icon("file")}{txt(&f["name"]).to_owned()}</span>}).collect_view()}
             <div class="message-body" inner_html=move ||html.get()></div>
         </article>
     }.into_any()
@@ -278,6 +279,7 @@ fn Activity(ui: Ui, row: Memo<Option<Row>>) -> impl IntoView {
             <summary>
                 {move || icon(if grouped(){"layers"}else if first()["kind"]=="reasoning"{"activity"}else{"terminal"})}
                 <span class="activity-title">{title}</span>
+                <Show when=move ||!grouped()><ActivityFiles ui item=Signal::derive(first)/></Show>
                 <Show when=grouped><span class="activity-count">{move || {
                     let count=row.with(|row|row.as_ref().map_or(0,|row|row.items.len()));
                     ui.lang.format("{0} 个步骤",&[&count.to_string()])
@@ -325,6 +327,7 @@ fn ActivityStep(ui: Ui, item: Signal<Value>) -> impl IntoView {
             }>
             <summary>{move ||icon(if item.get()["kind"]=="reasoning"{"activity"}else{"terminal"})}
                 <span class="activity-title">{move ||ui.lang.t(&description(&item.get()))}</span>
+                <ActivityFiles ui item/>
                 <ActivityStatus ui state/><span class="activity-chevron">{icon("chevron")}</span>
             </summary>
             <Show when=move ||visited.get()><ActivityPayload item/></Show>
@@ -340,7 +343,30 @@ fn ActivityPayload(item: Signal<Value>) -> impl IntoView {
     </div>}
 }
 
-fn escape(text: &str) -> String {
+#[component]
+fn ActivityFiles(ui: Ui, item: Signal<Value>) -> impl IntoView {
+    let paths = Memo::new(move |_| {
+        item.with(|step| {
+            items(&step["files"])
+                .iter()
+                .filter_map(|f| maybe(&f["path"]).map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+    });
+    view! {
+        {move ||paths.get().into_iter().map(|path|{
+            let label=file_name(&path).to_owned();
+            let title=path.clone();
+            view!{<button class="activity-file" title=title on:click=move |event|{
+                event.prevent_default();
+                event.stop_propagation();
+                ui.open_preview(json!({"kind":"file","reference":{"path":path}}));
+            }>{label}</button>}
+        }).collect_view()}
+    }
+}
+
+pub(super) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -693,10 +719,12 @@ pub fn Composer(ui: Ui) -> impl IntoView {
                 </span><Usage ui/>
             </div>
             <Notes ui/>
+            <super::timeline::Files ui/>
             <div class="composer-light"><div class="composer">
                 <CommandInput ui/>
                 <div class="composer-controls">
                     <div class="composer-route">
+                        <button class="relay-add" title=move ||ui.lang.t("添加附件") aria-label=move ||ui.lang.t("添加附件") on:click=move |_|super::timeline::pick(ui)>{icon("plus")}</button>
                         <ModelPicker ui options providers browse/>
                         <div class="control-select harness-select">
                             {move ||brand(&ui.harness.get())}
@@ -720,7 +748,7 @@ pub fn Composer(ui: Ui) -> impl IntoView {
                                 disabled=move || {
                                     let draft=ui.draft();
                                     !ui.ready.get()||ui.workspace.get().is_empty()||ui.chat()["workspaceMissing"]==true||
-                                        ui.busy()||(draft.text.trim().is_empty()&&draft.notes.is_empty())||draft.text.trim()=="/"
+                                        ui.busy()||(draft.text.trim().is_empty()&&draft.notes.is_empty()&&!draft.extra.contains_key("attachments"))||draft.text.trim()=="/"
                                 } on:click=move |_|ui.send()>{move ||icon(if ui.pending.get(){"spinner"}else{"up"})}</button>
                         }>
                             <button class="send-button" title=move ||ui.lang.t("暂停任务") aria-label=move ||ui.lang.t("暂停任务")
@@ -1565,7 +1593,7 @@ fn CommandInput(ui: Ui) -> impl IntoView {
                 }}
             </div>
         </Show>
-        <textarea node_ref=input rows="1" readonly=move ||!ui.ready.get()
+        <textarea node_ref=input rows="1" on:paste=move |event|super::timeline::paste(ui,event) readonly=move ||!ui.ready.get()
             aria-label=move ||ui.lang.t("任务输入") placeholder=move ||ui.lang.t("和 EntroTect 一起工作")
             title=move ||ui.lang.t("Enter 发送 · Shift + Enter 换行 · 输入 / 查看命令")
             prop:value=move ||ui.draft().text
@@ -1655,6 +1683,8 @@ fn tokens(value: u64) -> String {
 
 #[component]
 fn Usage(ui: Ui) -> impl IntoView {
+    let dialog=NodeRef::<html::Dialog>::new();
+    let points=RwSignal::new(Value::Null);
     let open = RwSignal::new("");
     let refresh_visible = move || {
         if ui.ready.get_untracked() && !document().hidden() {
@@ -1702,6 +1732,7 @@ fn Usage(ui: Ui) -> impl IntoView {
     });
     on_cleanup(move || outside.remove());
     view! {
+        <super::timeline::Timeline ui dialog points/>
         <div class="composer-usage">
             {[("showTokenSpeed","tokensPerSecond","输出速度","activity"),("showCacheHitRate","cacheHitPercent","缓存命中率","layers")].into_iter().map(|(key,field,label,symbol)|view!{
                 <Show when=move ||ui.boot.with(|b|b["settings"][key]!=false)>
@@ -1754,6 +1785,7 @@ fn Usage(ui: Ui) -> impl IntoView {
                             }.into_any()
                         }else{view!{<p>{ui.lang.t("当前模型还没有可用的会话用量。收到 Harness 报告后会显示剩余上下文。")}</p>}.into_any()}
                     }}
+                    <super::timeline::Details ui open dialog points/>
                 </section>
             </Show>
             <Show when=move ||open.get()=="usage">

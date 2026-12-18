@@ -89,11 +89,15 @@ test('an archived conversation resumes through all five local Harnesses using on
       const sent = JSON.stringify(request?.body);
       expect(sent).toContain('RETAINED-CONTEXT-43');
       if (priorReply) expect(sent).toContain(priorReply);
+      for (const [previous] of sequence.slice(0,sequence.findIndex(([h]) => h === harness))) {
+        expect(sent.split('LOCAL-QUESTION-' + previous)).toHaveLength(2);
+      }
       expect(sent).not.toContain('ARCHIVED-ONLY-MESSAGE-42');
       const saved = await page.evaluate(id => window.entrotect!.context(id), id);
       const canonical = saved.canonical as { sha256: string; payload: { sessions: { events: unknown[]; resume_events: unknown[] }[] } };
       expect(canonical.sha256).toBe(bridgePayloadChecksum(canonical.payload));
       expect(JSON.stringify(canonical.payload.sessions[0].events)).toContain('ARCHIVED-ONLY-MESSAGE-42');
+      expect(JSON.stringify(canonical.payload.sessions[0].events).split(prompt)).toHaveLength(2);
       expect(JSON.stringify(canonical.payload.sessions[0].resume_events)).not.toContain('ARCHIVED-ONLY-MESSAGE-42');
       priorReply = reply;
     }

@@ -16,7 +16,7 @@ use web_sys::{HtmlElement, KeyboardEvent, PointerEvent, ResizeObserver};
 const SIDES: [&str; 2] = ["left", "right"];
 const LABELS: [&str; 2] = ["调整左侧栏宽度", "调整右侧栏宽度"];
 const MIN: [i32; 2] = [180, 220];
-const MAX: [i32; 2] = [440, 540];
+const MAX: [i32; 2] = [440, 1920];
 const DEFAULT: [i32; 2] = [246, 306];
 const WIDTH_KEY: &str = "entrotect.workspacePaneWidths";
 
@@ -38,6 +38,9 @@ struct Resize {
     handles: [NodeRef<html::Div>; 2],
     widths: StoredValue<[i32; 2]>,
     preferences: StoredValue<[Option<i32>; 2]>,
+    reading: RwSignal<bool>,
+    wide: RwSignal<bool>,
+    reader_width: StoredValue<Option<i32>>,
     drag: StoredValue<Option<Drag>>,
 }
 
@@ -63,6 +66,14 @@ impl Resize {
             handles: [NodeRef::new(), NodeRef::new()],
             widths: StoredValue::new(DEFAULT),
             preferences: StoredValue::new(preferences),
+            reading: RwSignal::new(false),
+            wide: RwSignal::new(false),
+            reader_width: StoredValue::new(
+                saved["reader"]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .map(|v| v.clamp(MIN[1], MAX[1])),
+            ),
             drag: StoredValue::new(None),
         }
     }
@@ -89,6 +100,15 @@ impl Resize {
         let prefs = self.preferences.get_value();
         let shown = self.shown();
         let mut widths: [i32; 2] = std::array::from_fn(|side| prefs[side].unwrap_or(DEFAULT[side]));
+        if self.reading.get_untracked() && shown[1] {
+            let available = size - if shown[0] { widths[0] } else { 0 };
+            let auto = (available * 56 / 100).clamp(620, MAX[1]);
+            widths[1] = self
+                .reader_width
+                .get_value()
+                .unwrap_or(auto)
+                .min((available - 440).max(MIN[1]));
+        }
         let minimum: i32 = MIN
             .into_iter()
             .zip(shown)
@@ -115,6 +135,10 @@ impl Resize {
             return;
         };
         self.widths.set_value(widths);
+        let wide = widths[1] >= 570;
+        if self.wide.get_untracked() != wide {
+            self.wide.set(wide);
+        }
         for side in 0..2 {
             let _ = HtmlElement::style(&root).set_property(
                 &format!("--{}-width", SIDES[side]),
@@ -130,10 +154,22 @@ impl Resize {
         }
     }
     fn set_width(self, side: usize, width: Option<i32>) {
-        self.preferences.update_value(|prefs| prefs[side] = width);
+        if side == 1 && self.reading.get_untracked() {
+            self.reader_width.set_value(width);
+        } else {
+            self.preferences.update_value(|prefs| prefs[side] = width);
+        }
         let [left, right] = self.preferences.get_value();
         if let Ok(Some(storage)) = window().local_storage() {
-            let _ = storage.set_item(WIDTH_KEY, &json!({"left":left,"right":right}).to_string());
+            let _ = storage.set_item(
+                WIDTH_KEY,
+                &json!({"left":left,"right":right,"reader":self.reader_width.get_value()})
+                    .to_string(),
+            );
+        }
+        if width.is_none() {
+            self.fit();
+            return;
         }
         let mut widths = self.widths.get_value();
         if let Some(root) = self.root.get_untracked() {
@@ -250,6 +286,7 @@ pub fn Workspace(ui: Ui) -> impl IntoView {
     Effect::new(move |_| {
         ui.left.track();
         ui.right.track();
+        resize.reading.track();
         ui.settings.track();
         resize.fit();
     });
@@ -324,7 +361,7 @@ pub fn Workspace(ui: Ui) -> impl IntoView {
             </div>
             <main class="main"><Header ui/><Transcript ui/><Composer ui/></main>
             <div id="workspace-right" class="workspace-pane project-pane" inert=move || !ui.right.get()>
-                <Inspector ui/>
+                <Inspector ui reading=resize.reading wide=resize.wide/>
                 <Handle resize side=1/>
             </div>
             <div node_ref=resize.guide class="pane-resize-guide" aria-hidden="true"></div>

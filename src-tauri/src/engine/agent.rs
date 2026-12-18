@@ -54,6 +54,7 @@ struct Notices {
 }
 
 pub struct Agent {
+    pub servers: Mutex<Vec<Value>>,
     pub rpc: Arc<Rpc>,
     pub harness: Harness,
     capabilities: Value,
@@ -62,12 +63,17 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub fn supports_images(&self) -> bool {
+        self.harness == Harness::Codex || self.capabilities["promptCapabilities"]["image"] == true
+    }
+
     pub async fn initialize(
         rpc: Arc<Rpc>,
         harness: Harness,
         scoped_models: bool,
     ) -> Result<Arc<Self>> {
-        let info = json!({"name":"entrotect","title":"EntroTect","version":env!("CARGO_PKG_VERSION")});
+        let info =
+            json!({"name":"entrotect","title":"EntroTect","version":env!("CARGO_PKG_VERSION")});
         let mut events = rpc.subscribe();
         let params = if harness == Harness::Codex {
             json!({"clientInfo":info,"capabilities":{"experimentalApi":true}})
@@ -81,6 +87,7 @@ impl Agent {
             bail!("当前执行器使用不受支持的 ACP 协议版本");
         }
         let agent = Arc::new(Self {
+            servers: Mutex::default(),
             rpc,
             harness,
             capabilities: hello["agentCapabilities"].clone(),
@@ -154,7 +161,7 @@ impl Agent {
                 ("thread/start", "/thread/id")
             }
         } else {
-            params["mcpServers"] = json!([]);
+            params["mcpServers"] = json!(*self.servers.lock().unwrap());
             let method = if let Some(id) = session {
                 params["sessionId"] = json!(id);
                 if !self.capabilities["sessionCapabilities"]["resume"].is_null() {

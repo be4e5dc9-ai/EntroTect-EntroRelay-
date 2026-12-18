@@ -1,4 +1,5 @@
 mod providers;
+mod extensions;
 mod usage_dashboard;
 
 use super::{
@@ -89,6 +90,7 @@ impl Preferences {
         self.ui
             .boot
             .with_untracked(|boot| self.ui.apply_settings(&boot["settings"]));
+        self.ui.extension_project.set(String::new());
         self.ui.settings.set(String::new());
     }
     fn save(self) {
@@ -190,7 +192,7 @@ pub fn Settings(ui: Ui) -> impl IntoView {
                     on:click=move |_|p.close()>{icon("back")}{move ||ui.lang.t("返回工作区")}</button>
                 <h1>{move ||ui.lang.t("设置")}</h1>
                 <nav aria-label=move ||ui.lang.t("设置导航")>
-                    {[("general","通用","settings"),("appearance","外观","maximize"),("usage","用量","balance"),("api-providers","API 供应商","layers")]
+                    {[("general","通用","settings"),("appearance","外观","maximize"),("usage","用量","balance"),("api-providers","API 供应商","layers"),("skills","Skills","file"),("mcp","MCP","activity")]
                         .into_iter().map(|(id,label,glyph)|view!{
                             <button disabled=move ||p.saving.get() class:selected=move ||tab.get()==id aria-current=move ||(tab.get()==id).then_some("page")
                                 on:click=move |_|{tab.set(id.into());p.error.set(String::new());}>{icon(glyph)}{move ||ui.lang.t(label)}</button>
@@ -210,11 +212,13 @@ pub fn Settings(ui: Ui) -> impl IntoView {
                         "appearance"=>view!{<Appearance p/>}.into_any(),
                         "api-providers"=>view!{<providers::Providers p/>}.into_any(),
                         "usage"=>view!{<UsageSettings p/>}.into_any(),
+                        "skills"=>view!{<extensions::Extensions ui kind="skill"/>}.into_any(),
+                        "mcp"=>view!{<extensions::Extensions ui kind="mcp"/>}.into_any(),
                         engine=>if let Some((id,_))=ENGINES.into_iter().find(|(id,_)|*id==engine){view!{<Connection p engine=id/>}.into_any()}else{().into_any()},
                     };
                     view!{<div class="settings-scroll"><div class="settings-fields">{contents}</div></div>}
                 }}
-                <footer class="settings-footer">
+                <footer class="settings-footer" hidden=move ||matches!(tab.get().as_str(),"skills"|"mcp")>
                     <Show when=move ||!p.error.get().is_empty()><div class="form-error" role="alert">{move ||ui.lang.t(&p.error.get())}</div></Show>
                     <button class="secondary-button" disabled=move ||p.saving.get() on:click=move |_|p.close()>{move ||ui.lang.t("取消")}</button>
                     <button class="primary-button" disabled=move ||p.saving.get() on:click=move |_|p.save()>
@@ -259,6 +263,33 @@ fn General(p: Preferences) -> impl IntoView {
                     <option value="zh-CN" selected=move ||p.get(&["language"])=="zh-CN">"简体中文"</option>
                     <option value="en" selected=move ||p.get(&["language"])=="en">"English"</option>
                 </select>
+            </label>
+        </section>
+        <h3 class="settings-section-title">{move ||ui.lang.t("上下文转换")}</h3>
+        <section class="settings-card">
+            <label class="form-field">{move ||ui.lang.t("摘要模型")}
+                <select prop:value=move ||p.get(&["summaryModel"]) on:change=move |e|p.set(&["summaryModel"],json!(event_target_value(&e)))>
+                    <option value="" selected=move ||p.get(&["summaryModel"]).is_empty()>{move ||ui.lang.t("跟随来源模型")}</option>
+                    {move ||p.value.with(|s|items(&s["apiProviders"]).iter().flat_map(|provider|{
+                        let mut options=items(&provider["models"]).to_vec();
+                        if !options.contains(&provider["model"]){options.insert(0,provider["model"].clone());}
+                        options.iter().filter_map(|v|{
+                            let model=v.as_str().filter(|s|!s.is_empty())?;
+                            let key=format!("api:{}:{}",txt(&provider["id"]),model);
+                            let label=format!("{} · {}",txt(&provider["name"]),model);
+                            Some(view!{<option selected=p.get(&["summaryModel"])==key value=key>{label}</option>})
+                        }).collect::<Vec<_>>()
+                    }).collect_view())}
+                </select>
+            </label>
+            <p class="settings-description">{move ||ui.lang.t("历史超限时将有效内容发送给所选模型生成摘要，可能产生费用。无法独立调用时在本地精简。")}</p>
+            <label class="form-field">{move ||format!("{} · {}",ui.lang.t("模型窗口覆盖"),ui.model())}
+                <input type="number" min="512" max="4000000" placeholder=move ||ui.lang.t("自动检测")
+                  prop:value=move ||p.value.with(|v|v["contextWindows"][ui.model()].as_u64().map(|n|n.to_string()).unwrap_or_default())
+                  on:change=move |e|{let key=ui.model();let n=event_target_value(&e).parse::<u64>().ok();p.value.update(|v|{
+                      if let Some(n)=n{v["contextWindows"][&key]=json!(n.clamp(512,4000000));}
+                      else if let Some(m)=v["contextWindows"].as_object_mut(){m.remove(&key);}
+                  });}/>
             </label>
         </section>
         <h3 class="settings-section-title">{move ||ui.lang.t("EntroTect 更新")}</h3>

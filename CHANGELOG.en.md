@@ -2,6 +2,16 @@
 
 [简体中文](CHANGELOG.md) · English
 
+## 0.9.2-beta.1
+
+- EntroRelay reuses sessions when switching Harnesses in the workspace. Codex can append new turns after verifying the existing history. On restart, EntroRelay reconciles unconfirmed handoffs to avoid duplicate submissions.
+- When history exceeds the target context window, EntroRelay tries the source model or a configured summary model. If the summary call is unavailable, it trims context locally. The transcript remains available in the workspace.
+- Open Context to inspect handoff details, branch from a checkpoint, rewind, or merge a branch conclusion. Preview and select text files to restore. Models can also search eligible project history with read-only tools.
+- Eligible attachments carry forward when switching Harnesses. Missing, unsupported, and damaged attachments are reported. The composer supports pasting images.
+- Manage Skills and MCP in Settings. Import standalone configurations, assign extensions globally or per Harness, and override them per project. Review source changes and resolve conflicts in the app.
+- Open files from chats and tool activity in right-side tabs, jump to cited lines, and browse project files or Git changes.
+- Fixed a session lock when changing the API provider on a live DeepSeek conversation.
+
 ## 0.9.0-beta.1
 
 - Migrated the desktop UI and native session backend to Rust on Tauri 2. Both Windows x64 packages include DeepSeek Harness, ZCode, Kimi Code, OpenCode, and Codex CLI.

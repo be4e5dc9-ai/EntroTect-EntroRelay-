@@ -2,6 +2,11 @@ name: Windows release
 
 on:
   workflow_dispatch:
+    inputs:
+      skip_tests:
+        description: Skip automated tests for this release
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -46,8 +51,11 @@ jobs:
       - run: pnpm build
       - run: pnpm runtime:setup
       - run: pnpm test:workspace
+        if: ${{ !inputs.skip_tests }}
       - run: pnpm test:store
+        if: ${{ !inputs.skip_tests }}
       - run: pnpm test
+        if: ${{ !inputs.skip_tests }}
       - name: Build signed installer
         env:
           ENTROTECT_RELEASE_REPOSITORY: ${{ github.repository }}
@@ -66,6 +74,7 @@ jobs:
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $installer -Leaf)" | Add-Content "release/SHA256SUMS-$version.txt" -Encoding utf8NoBOM
       - name: Run native Harness integration tests
+        if: ${{ !inputs.skip_tests }}
         run: |
           $env:ENTROTECT_TEST_EXE = (Resolve-Path "release/tauri-$env:ENTROTECT_RELEASE_VERSION-win-x64-rust/EntroTect.exe").Path
           $env:ENTROTECT_RUNTIME_DIR = Join-Path (Split-Path $env:ENTROTECT_TEST_EXE -Parent) 'runtimes'

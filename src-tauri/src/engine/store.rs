@@ -39,8 +39,12 @@ impl Store {
             }
             let mut value = chat.clone();
             if active(&value) {
+                value["uncertain"] = json!(matches!(
+                    text(&value["state"]),
+                    "running" | "waiting" | "stopping"
+                ));
                 value["state"] = json!("error");
-                value["error"] = json!("上次运行被中断。发送下一条消息可恢复原生会话。");
+                value["error"] = json!("上次运行被中断。请核对执行结果后继续。");
             }
             if index.chats.insert(id.into(), value).is_none() {
                 index.order.push(id.into());
@@ -117,6 +121,34 @@ impl Store {
             }
             return Err(error.into());
         }
+        Ok(())
+    }
+
+    pub fn save_branch(&self, mut row: Value) -> Result<()> {
+        let id = text(&row["id"]).to_owned();
+        self.directory(&id)?;
+        let mut index = self.index.lock().unwrap();
+        let mut next = Index {
+            order: index.order.clone(),
+            chats: index.chats.clone(),
+            ..Default::default()
+        };
+        let root = row.get("lineage").cloned().unwrap_or_else(|| json!(id));
+        for old in next.chats.values_mut() {
+            if old["id"] == root || old["lineage"] == root {
+                old["branchHidden"] = json!(true);
+            }
+        }
+        row["branchHidden"] = json!(false);
+        if next.chats.insert(id.clone(), row).is_none() {
+            next.order.insert(0, id);
+        }
+        native::store(
+            &self.root,
+            &json!({"action":"saveIndex","index":"conversations","rows":sorted(&next)}),
+        )?;
+        index.chats = next.chats;
+        index.order = next.order;
         Ok(())
     }
 
