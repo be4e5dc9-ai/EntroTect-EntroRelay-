@@ -1599,7 +1599,20 @@ fn CommandInput(ui: Ui) -> impl IntoView {
             prop:value=move ||ui.draft().text
             on:focus=move |_|{focused.set(true);dismissed.set(false);}
             on:blur=move |_|focused.set(false)
-            on:input=move |event|{let value=event_target_value(&event);ui.edit_draft(|draft|draft.text=value);dismissed.set(false);active.set(0);}
+            on:input=move |event|{
+                let value=event_target_value(&event);
+                // Prepare only on the first keystroke. No draft text crosses the bridge.
+                if ui.harness.get_untracked()=="deepseek" && !value.is_empty()
+                    && !value.starts_with('/') && untrack(||ui.draft().text.is_empty() && !ui.busy()) {
+                    let model=untrack(||ui.model());
+                    if api_selection(&model).is_some() {
+                        let params=json!({"id":ui.selected.get_untracked(),"workspace":ui.workspace.get_untracked(),
+                            "modelId":model,"level":ui.draft_level.get_untracked()});
+                        spawn_local(async move {let _=call("runtime:prepareDeepSeek",params).await;});
+                    }
+                }
+                ui.edit_draft(|draft|draft.text=value);dismissed.set(false);active.set(0);
+            }
             on:keydown=move |event|{
                 if event.is_composing(){return;}
                 let key=event.key();

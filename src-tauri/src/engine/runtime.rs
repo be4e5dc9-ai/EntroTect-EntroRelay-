@@ -993,6 +993,17 @@ fn command(settings: &SettingsStore, harness: Harness, cwd: &Path) -> Result<Com
         args.push(file_path(&file).into());
     }
     args.extend(config.args.iter().cloned());
+    // ZCode forwards execArgv to its bundled MCP hosts. Keep their young
+    // generations small without imposing a hard heap limit on large tools.
+    if harness == Harness::Zcode && settings.uses_managed(harness) {
+        args.splice(
+            0..0,
+            [
+                "--optimize-for-size".into(),
+                "--max-semi-space-size=2".into(),
+            ],
+        );
+    }
     Ok(Command {
         executable: if script { settings.node() } else { file },
         cwd: cwd.to_owned(),
@@ -1005,6 +1016,22 @@ fn command(settings: &SettingsStore, harness: Harness, cwd: &Path) -> Result<Com
         deepseek_control: harness == Harness::Deepseek,
         raw_stdout: false,
     })
+}
+
+#[test]
+fn zcode_memory_flags_are_only_for_the_managed_node_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let mut settings = SettingsStore::open(base.to_path_buf(), base.join("runtimes")).unwrap();
+    let node = settings.node();
+    fs::create_dir_all(node.parent().unwrap()).unwrap();
+    fs::write(node, []).unwrap();
+    let managed = command(&settings, Harness::Zcode, base).unwrap();
+    assert_eq!(&managed.args[..2], ["--optimize-for-size", "--max-semi-space-size=2"]);
+    assert_eq!(managed.args[2..], settings.value.zcode.args);
+    settings.value.zcode.args = vec!["custom.js".into()];
+    assert_eq!(command(&settings, Harness::Zcode, base).unwrap().args, ["custom.js"]);
+    assert_eq!(command(&settings, Harness::Deepseek, base).unwrap().args, settings.value.deepseek.args);
 }
 
 async fn codex_status(

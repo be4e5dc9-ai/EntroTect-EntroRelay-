@@ -37,7 +37,10 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::sync::{watch, OnceCell};
@@ -67,6 +70,7 @@ struct Operations {
 }
 
 struct Resident {
+    claimed: AtomicBool,
     chat: Value,
     engine: Harness,
     key: Value,
@@ -274,6 +278,128 @@ impl Engine {
         }
     }
 
+    fn resident_key(&self, chat: &Value, harness: Harness) -> Result<Value> {
+        let ext = self.runtime().extensions.effective(
+            &self.runtime().preferences(),
+            harness,
+            field(chat, "workspace")?,
+        )?;
+        Ok(json!([
+            harness,
+            project_key(field(chat, "workspace")?),
+            self.runtime().configuration(chat, harness),
+            text(&chat["modelId"]),
+            ext.stamp
+        ]))
+    }
+
+    // Reserve a single, unbound SDK process while typing. The normal send path
+    // joins the same OnceCell, including when the first send beats initialize.
+    async fn prepare_deepseek(self: &Arc<Self>, p: &Value) -> Result<()> {
+        let engine = Harness::Deepseek;
+        let model = field(p, "modelId")?;
+        let workspace = field(p, "workspace")?;
+        if api_selection(model).is_none()
+            || !self.runtime().settings.lock().unwrap().uses_managed(engine)
+            || !Path::new(workspace).is_dir()
+            || self
+                .residents
+                .lock()
+                .await
+                .values()
+                .any(|s| s.engine == engine)
+        {
+            return Ok(());
+        }
+        self.validate_model(engine, workspace, model).await?;
+        let draft = nonempty(&p["id"]).is_none();
+        let chat = if draft {
+            let mut chat = scratch(engine, workspace, model);
+            if let Some(level) = nonempty(&p["level"]) {
+                chat["reasoningByModel"][format!("deepseek:{}", model.to_ascii_lowercase())] =
+                    json!(level);
+            }
+            chat
+        } else {
+            let chat = self.store().get(field(p, "id")?)?;
+            if chat["harness"] != engine.id()
+                || chat["modelId"] != model
+                || chat["workspace"] != workspace
+                || chat["state"] != "idle"
+                || chat["uncertain"] == true
+            {
+                return Ok(());
+            }
+            chat
+        };
+        let id = field(&chat, "id")?.to_owned();
+        let slot = Arc::new(Resident {
+            key: self.resident_key(&chat, engine)?,
+            chat,
+            engine,
+            claimed: false.into(),
+            connection: OnceCell::new(),
+            cancel: CancellationToken::new(),
+        });
+        {
+            let mut entries = self.residents.lock().await;
+            let mut ops = self.operations.lock().unwrap();
+            if ops.closing
+                || ops.reconfiguring
+                || ops.work.contains_key(&id)
+                || entries.contains_key(&id)
+                || entries.values().any(|s| s.engine == engine)
+                || (!draft && self.store().get(&id)? != slot.chat)
+            {
+                return Ok(());
+            }
+            if draft {
+                ops.prewarmed
+                    .insert(engine, (project_key(workspace), id.clone()));
+            }
+            entries.insert(id.clone(), slot.clone());
+        }
+        let result = self.initialize_resident(&slot, true).await;
+        let weak = Arc::downgrade(self);
+        let pending = Arc::downgrade(&slot);
+        let initialized = result.is_ok();
+        tokio::spawn(async move {
+            if initialized {
+                tokio::time::sleep(Duration::from_secs(90)).await;
+            }
+            let Some(app) = weak.upgrade() else { return };
+            let retired = {
+                let mut entries = app.residents.lock().await;
+                let mut ops = app.operations.lock().unwrap();
+                if draft {
+                    if !ops
+                        .prewarmed
+                        .get(&engine)
+                        .is_some_and(|(_, key)| key == &id)
+                    {
+                        return;
+                    }
+                    ops.prewarmed.remove(&engine);
+                }
+                if entries.get(&id).is_some_and(|s| {
+                    pending.ptr_eq(&Arc::downgrade(s)) && !s.claimed.load(Ordering::Relaxed)
+                }) && !ops.work.contains_key(&id)
+                {
+                    entries.remove(&id)
+                } else {
+                    None
+                }
+            };
+            if let Some(old) = retired {
+                let _ = close_resident(old).await;
+            }
+            if draft {
+                app.clean_scratch(&id);
+            }
+        });
+        result.map(|_| ())
+    }
+
     async fn resident(
         &self,
         chat: &Value,
@@ -281,18 +407,7 @@ impl Engine {
         prewarming: bool,
     ) -> Result<Arc<Connection>> {
         let id = field(chat, "id")?;
-        let ext = self.runtime().extensions.effective(
-            &self.runtime().preferences(),
-            harness,
-            field(chat, "workspace")?,
-        )?;
-        let key = json!([
-            harness,
-            project_key(field(chat, "workspace")?),
-            self.runtime().configuration(chat, harness),
-            text(&chat["modelId"]),
-            ext.stamp
-        ]);
+        let key = self.resident_key(chat, harness)?;
         let (slot, previous) = {
             let mut entries = self.residents.lock().await;
             if let Some(active) = entries.get(id).filter(|slot| {
@@ -300,12 +415,14 @@ impl Engine {
                     && !slot.cancel.is_cancelled()
                     && slot.connection.get().is_none_or(|c| c.rpc.available())
             }) {
+                active.claimed.store(true, Ordering::Relaxed);
                 (active.clone(), None)
             } else {
                 let slot = Arc::new(Resident {
                     chat: chat.clone(),
                     engine: harness,
                     key,
+                    claimed: true.into(),
                     connection: OnceCell::new(),
                     cancel: CancellationToken::new(),
                 });
@@ -316,6 +433,17 @@ impl Engine {
         if let Some(previous) = previous {
             close_resident(previous).await?;
         }
+        self.initialize_resident(&slot, prewarming).await
+    }
+
+    async fn initialize_resident(
+        &self,
+        slot: &Arc<Resident>,
+        prewarming: bool,
+    ) -> Result<Arc<Connection>> {
+        let chat = &slot.chat;
+        let id = field(chat, "id")?;
+        let harness = slot.engine;
         let ready = slot
             .connection
             .get_or_try_init(|| async {
@@ -371,7 +499,7 @@ impl Engine {
                 let mut entries = self.residents.lock().await;
                 if entries
                     .get(id)
-                    .is_some_and(|value| Arc::ptr_eq(value, &slot))
+                    .is_some_and(|value| Arc::ptr_eq(value, slot))
                 {
                     entries.remove(id);
                 }
@@ -636,7 +764,19 @@ impl Engine {
             // Changing provider can move the runtime while preserving the same
             // DeepSeek session. Its SDK grants only one writer, including resume
             // probes. Finish the source snapshot before giving up this handle.
-            if !switching && (moving_session || relocating || target == Harness::Zcode) {
+            // A new draft may already be running the destination provider.
+            let prepared_draft = revision == 0
+                && target == Harness::Deepseek
+                && !switching
+                && !relocating
+                && moving_session
+                && self.residents.lock().await.get(id).is_some_and(|s| {
+                    !s.claimed.load(Ordering::Relaxed) && s.chat["modelId"] == chat["modelId"]
+                });
+            if !switching
+                && !prepared_draft
+                && (moving_session || relocating || target == Harness::Zcode)
+            {
                 self.release(id).await?;
             }
             if needs_seed {
@@ -871,6 +1011,10 @@ impl Engine {
                     .await
             }
             "agent:login" => self.runtime().login(engine()?),
+            "runtime:prepareDeepSeek" => {
+                self.prepare_deepseek(&p).await?;
+                Ok(Value::Null)
+            }
             "runtime:selection" => {
                 self.remember(engine()?, nonempty(&p["conversationId"]));
                 Ok(Value::Null)

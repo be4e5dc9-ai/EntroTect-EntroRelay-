@@ -28,6 +28,7 @@ pub struct Usage {
     local: reqwest::Client,
     cache: Mutex<HashMap<(Harness, String), (tokio::time::Instant, Value)>>,
     activity: activity::Activity,
+    deepseek_login: tokio::sync::Mutex<()>,
 }
 
 impl Usage {
@@ -42,6 +43,7 @@ impl Usage {
             local: client().no_proxy().build()?,
             cache: Mutex::new(HashMap::new()),
             activity: activity::Activity::default(),
+            deepseek_login: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -57,6 +59,20 @@ impl Usage {
         refresh: bool,
     ) -> Result<Value> {
         let cache_key = (harness, selection.to_owned());
+        // Focus and initial selection can request the same native balance at
+        // once. Let the second reader see the first result before spawning.
+        let _probe = if harness == Harness::Deepseek
+            && app
+                .runtime()
+                .preferences()
+                .runtime_config(harness, selection)
+                .auth_mode
+                .login()
+        {
+            Some(self.deepseek_login.lock().await)
+        } else {
+            None
+        };
         if !refresh {
             if let Some((time, value)) = self
                 .cache
@@ -217,6 +233,18 @@ impl Usage {
     }
 
     async fn deepseek_native(&self, app: &Engine) -> Result<Value> {
+        // The bundled balance profile explicitly reads this file. An empty
+        // profile cannot have a platform session. Avoid booting the entire SDK
+        // while the workbench is still restoring the selected API provider.
+        let managed_home = {
+            let settings = app.runtime().settings.lock().unwrap();
+            settings
+                .uses_managed(Harness::Deepseek)
+                .then(|| settings.value.deepseek.home.clone())
+        };
+        if managed_home.is_some_and(|home| !credentials::deepseek_may_have_login(&home)) {
+            return Ok(Value::Null);
+        }
         let mut chat = scratch(Harness::Deepseek, file_path(&app.store().root), "");
         let id = field(&chat, "id")?.to_owned();
         let directory = app.store().directory(&id)?;

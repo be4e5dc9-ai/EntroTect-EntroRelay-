@@ -536,6 +536,35 @@ fn yaml(path: &Path) -> Result<Value> {
     }
 }
 
+// DSH v1 stores API references in refs and login grants in records. Leave
+// future formats and unreadable files to the SDK, including its diagnostics.
+pub(super) fn deepseek_may_have_login(home: &Path) -> bool {
+    match yaml(&home.join(".credentials.yaml")) {
+        Ok(value) if value.is_null() => false,
+        Ok(value) if value["version"] == 1 => {
+            let records = &value["records"];
+            !records.is_null() && !records.as_object().is_some_and(Map::is_empty)
+        }
+        _ => true,
+    }
+}
+
+#[test]
+fn deepseek_balance_skips_empty_and_api_only_homes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = home.join(".credentials.yaml");
+    assert!(!deepseek_may_have_login(home));
+    for body in ["version: 1\nrefs: {DEEPSEEK_API_KEY: example}", "version: 1\nrecords: {}"] {
+        fs::write(&path, body).unwrap();
+        assert!(!deepseek_may_have_login(home));
+    }
+    for body in ["version: 1\nrecords: {account: {}}", "version: 2", "records: ["] {
+        fs::write(&path, body).unwrap();
+        assert!(deepseek_may_have_login(home));
+    }
+}
+
 fn deepseek_api(config: &Launch) -> Result<(String, String, String)> {
     let home = &config.home;
     let mut provider = object(&yaml(&home.join("settings.yaml.imported"))?["llm-deepseek"]);

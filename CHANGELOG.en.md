@@ -4,6 +4,9 @@
 
 ## 0.9.2-beta.1
 
+- Reduced memory usage for ZCode and its built-in tools. Document, PDF, presentation, spreadsheet, site, and Node tools remain available.
+- When you use a saved API provider, the bundled DeepSeek Harness starts preparing a session as you type. Drafts stay local until you send them. Unused sessions expire 90 seconds after initialization. API-key-only profiles skip redundant account balance checks.
+- If you installed the earlier prerelease with this version number, run the new installer or extract the portable ZIP into a new folder. Automatic updates skip matching versions.
 - EntroRelay reuses sessions when switching Harnesses in the workspace. Codex can append new turns after verifying the existing history. On restart, EntroRelay reconciles unconfirmed handoffs to avoid duplicate submissions.
 - When history exceeds the target context window, EntroRelay tries the source model or a configured summary model. If the summary call is unavailable, it trims context locally. The transcript remains available in the workspace.
 - Open Context to inspect handoff details, branch from a checkpoint, rewind, or merge a branch conclusion. Preview and select text files to restore. Models can also search eligible project history with read-only tools.
