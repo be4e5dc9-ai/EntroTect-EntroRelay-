@@ -14,6 +14,7 @@ export async function modelFixture(options?: { deepseekKey?: string; authorizeTu
   let nativeAuthorized = true;
   let readFilePath: string | undefined;
   let marker: string | undefined;
+  let waitedForMarker = false;
   let authorizeResponse: ((authorization?: string) => boolean | Promise<boolean>) | undefined;
   const oauthRefreshResponses = new Map<string, object>();
   async function respond(req: IncomingMessage, res: ServerResponse) {
@@ -112,8 +113,14 @@ export async function modelFixture(options?: { deepseekKey?: string; authorizeTu
       const reader = readFilePath && body.tools?.map((tool: any) => tool.function).find((tool: any) => /^read(?:_?file)?$/i.test(tool?.name));
       const fileArgument = reader && Object.keys(reader.parameters?.properties ?? {}).find(key => /^(?:file_?path|path)$/i.test(key));
       const extension = marker && body.tools?.find((tool: any) => tool.function?.name?.endsWith('marker_' + marker));
+      // ZCode 4 connects MCP servers in the background. Use its native wait
+      // tool once if the requested tool is not in the initial catalog.
+      const wait = marker && !extension && !waitedForMarker &&
+        body.tools?.find((tool: any) => tool.function?.name === 'WaitForMcpServers');
+      if (wait) waitedForMarker = true;
       if (extension) marker = undefined;
-      const toolCall = extension ? { index: 0, id: 'call_marker_' + Date.now(), type: 'function', function: { name: extension.function.name, arguments: '{}' } } : fileArgument && { index: 0, id: 'call_entrotect_fixture_read', type: 'function', function: { name: reader.name, arguments: JSON.stringify({ [fileArgument]: readFilePath }) } };
+      const toolCall = wait ? { index: 0, id: 'call_wait_' + Date.now(), type: 'function',
+        function: { name: wait.function.name, arguments: '{}' } } : extension ? { index: 0, id: 'call_marker_' + Date.now(), type: 'function', function: { name: extension.function.name, arguments: '{}' } } : fileArgument && { index: 0, id: 'call_entrotect_fixture_read', type: 'function', function: { name: reader.name, arguments: JSON.stringify({ [fileArgument]: readFilePath }) } };
       if (toolCall) readFilePath = undefined;
       res.write(`data: ${JSON.stringify({...base,choices:[{index:0,delta:{role:'assistant',...(toolCall ? { tool_calls: [toolCall] } : { content: reply })},finish_reason:null}]})}\n\n`);
       res.write(`data: ${JSON.stringify({...base,choices:[{index:0,delta:{},finish_reason:toolCall ? 'tool_calls' : 'stop'}],usage:{prompt_tokens:80,completion_tokens:20,total_tokens:100,prompt_tokens_details:{cached_tokens:cachedInput}}})}\n\n`);
@@ -122,5 +129,5 @@ export async function modelFixture(options?: { deepseekKey?: string; authorizeTu
   }
   const server = options?.tls ? createSecureServer(options.tls, respond) : createServer(respond);
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
-  return { origin:`${options?.tls ? 'https' : 'http'}://127.0.0.1:${(server.address() as any).port}`,requests,usageRequests,reply(value: string){reply=value;},delay(value:number){responseDelay=value;},hold(value:boolean){hold=value;},codexContextOverflow(value:boolean){codexContextOverflow=value;},readFile(value: string){readFilePath=value;},callMarker(value: string){marker=value;},nativeAuthorized(value:boolean){nativeAuthorized=value;},authorizeCodex(value: typeof authorizeResponse){authorizeResponse=value;},refreshOAuth(path: string, value: object){oauthRefreshResponses.set(path, value);},async close(){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));} };
+  return { origin:`${options?.tls ? 'https' : 'http'}://127.0.0.1:${(server.address() as any).port}`,requests,usageRequests,reply(value: string){reply=value;},delay(value:number){responseDelay=value;},hold(value:boolean){hold=value;},codexContextOverflow(value:boolean){codexContextOverflow=value;},readFile(value: string){readFilePath=value;},callMarker(value: string){marker=value;waitedForMarker=false;},nativeAuthorized(value:boolean){nativeAuthorized=value;},authorizeCodex(value: typeof authorizeResponse){authorizeResponse=value;},refreshOAuth(path: string, value: object){oauthRefreshResponses.set(path, value);},async close(){server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));} };
 }

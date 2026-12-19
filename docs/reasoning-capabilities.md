@@ -1,4 +1,4 @@
-# Model reasoning declarations · 2026-11-07
+# Model reasoning declarations
 
 The application exposes distinct model capabilities, then delegates execution to
 the existing harness. It does not implement another agent loop or route requests
@@ -26,6 +26,14 @@ Unknown IDs inherit harness defaults instead of receiving guessed menu entries.
 
 ## Native execution
 
+- Codex advertises effort values through the app server's `model/list`.
+  EntroTect forwards the selected native ID in `turn/start` and checks it against
+  the current model before sending. Ultra enables delegation and Persistent is
+  for long-running tasks. Only models that advertise each mode show its control.
+  [Codex 0.179.0 resolves these aliases](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/protocol/src/openai_models/reasoning_effort.rs)
+  internally. For example, the bundled GPT-6.3 Astra catalog produces `xhigh` and
+  `disabled` respectively on the Responses wire while the session keeps `ultra`
+  and `persistent`. The app does not send those API values as UI selections.
 - DeepSeek uses the SDK `initialize.reasoningEffort`. The native SDK validates it,
   selects the model route on both fresh and resumed sessions, and produces Messages
   `thinking` / `output_config.effort` parameters. The off value is `off`.

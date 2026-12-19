@@ -1,4 +1,6 @@
 import {expect,test} from '@playwright/test';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {modelFixture} from './fixture-server';
@@ -36,7 +38,7 @@ async function setup() {
     },{timeout:45000}).toBe('idle');
     return JSON.stringify(fixture.requests.slice(start).find(r=>JSON.stringify(r.body).includes(text))?.body);
   }
-  return {data,workspace,fixture,id,rpc,send,page:()=>page,
+  return {data,workspace,fixture,id,rpc,send,page:()=>page,pid:()=>app.pid,
     restart:async()=>{await app.close();app=await launchTauri(env);page=await app.firstWindow();},
     close:async()=>{await app.close();await fixture.close();}};
 }
@@ -66,6 +68,58 @@ test('twenty directed handoffs retain each user prompt once',async()=>{
       for(let n=0;n<=i;n++)expect(wire.split('TURN-'+n+'-END').length).toBe(2);
     }
     expect(edges.size).toBe(20);
+  }finally{await t.close();}
+});
+
+test('warm returns reuse both managed SDKs and bound ZCode workers',async()=>{
+  test.setTimeout(150000);
+  const t=await setup();
+  const children=async()=>{
+    const query=`Get-CimInstance Win32_Process -Filter "ParentProcessId=${t.pid()} AND Name='node.exe'" | Select-Object -ExpandProperty ProcessId`;
+    const {stdout}=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',query],{windowsHide:true});
+    return stdout.trim().split(/\s+/).filter(Boolean).sort();
+  };
+  try{
+    await t.rpc('conversation:switch',{harness:'deepseek'});
+    await t.send('START-RETURN','READY');
+    const ds=await children();
+    expect(ds).toHaveLength(1);
+    let both:string[]=[];
+    for(let i=0;i<5;i++){
+      await t.rpc('conversation:switch',{harness:'zcode'});
+      const wire=await t.send('ZCODE-'+i,'ANSWER-Z-'+i);
+      expect(wire.split('START-RETURN')).toHaveLength(2);
+      if(i===0){
+        both=await children();
+        expect(both).toHaveLength(2);
+        expect(both).toContain(ds[0]);
+      }else expect(await children()).toEqual(both);
+      await t.rpc('conversation:switch',{harness:'deepseek'});
+      expect(await t.send('DS-'+i,'ANSWER-D-'+i)).toContain('ANSWER-Z-'+i);
+      expect(await children()).toEqual(i===4?ds:both);
+    }
+    await t.rpc('conversation:switch',{harness:'zcode'});
+    expect(await t.send('AFTER-RETIRE','DONE')).toContain('ANSWER-D-4');
+    expect(await children()).not.toEqual(both);
+  }finally{await t.close();}
+});
+
+test('quiet OpenCode records process counters without replaying a slow prompt',async()=>{
+  test.setTimeout(90000);
+  const t=await setup();
+  try{
+    await t.send('PREPARE-QUIET','OK');
+    await t.rpc('conversation:switch',{harness:'opencode'});
+    t.fixture.delay(17000);
+    const wire=await t.send('QUIET-REQUEST','SLOW-RESPONSE');
+    expect(wire).toContain('PREPARE-QUIET');
+    expect(t.fixture.requests.filter(r=>JSON.stringify(r.body).includes('QUIET-REQUEST'))).toHaveLength(1);
+    const log=await readFile(path.join(t.data,'conversations',t.id,'native.jsonl'),'utf8');
+    const sample=log.trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.kind==='acp-quiet');
+    expect(sample?.quietMs).toBeGreaterThanOrEqual(15000);
+    expect(sample.job.cpuMs).toBeGreaterThanOrEqual(0);
+    expect(sample.job.processes).toBeGreaterThan(0);
+    expect(JSON.stringify(sample)).not.toContain('QUIET-REQUEST');
   }finally{await t.close();}
 });
 

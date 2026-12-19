@@ -151,3 +151,57 @@ fn opencode_keeps_only_the_completed_summary_tail_and_later_messages() {
         "[旧工具输出已清除]"
     );
 }
+
+#[test]
+fn kimi_upgraded_session_reads_complete_steps_once_and_pairs_tool_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = file_path(dir.path());
+    let session = kimi_seed(
+        dir.path(),
+        cwd,
+        "test",
+        &[json!({"role":"user","text":"legacy"})],
+    )
+    .unwrap();
+    let path = kimi_directory(dir.path(), cwd, &session)
+        .unwrap()
+        .join("agents/main/wire.jsonl");
+    let mut file = OpenOptions::new().append(true).open(path).unwrap();
+    let event = |value: Value| json!({"type":"context.append_loop_event","agentId":"main","event":value,"time":10});
+    for row in [
+        event(json!({"type":"step.begin","uuid":"old"})),
+        event(
+            json!({"type":"content.part","stepUuid":"old","part":{"type":"text","text":"first"}}),
+        ),
+        event(json!({"type":"step.end","uuid":"old"})),
+        json!({"type":"agent.message.appended","message":{"message":{"role":"assistant","content":[{"type":"text","text":"first"}]}}}),
+        json!({"type":"turn.prompt","agentId":"main","input":"new","turnId":1}),
+        json!({"type":"context.append_message","message":{"role":"user","content":[{"type":"text","text":"new"}]}}),
+        event(json!({"type":"step.begin","uuid":"tools"})),
+        event(
+            json!({"type":"tool.call","stepUuid":"tools","toolCallId":"c","name":"read","args":{"path":"test"}}),
+        ),
+        event(
+            json!({"type":"tool.result","stepUuid":"tools","toolCallId":"c","result":{"output":"ok"}}),
+        ),
+        event(json!({"type":"step.end","uuid":"tools"})),
+        event(json!({"type":"step.begin","uuid":"new"})),
+        event(
+            json!({"type":"content.part","stepUuid":"new","part":{"type":"text","text":"second"}}),
+        ),
+        event(json!({"type":"step.end","uuid":"new"})),
+        json!({"type":"turn.ended","agentId":"main","turnId":1}),
+        event(json!({"type":"step.begin","uuid":"partial"})),
+        event(
+            json!({"type":"content.part","stepUuid":"partial","part":{"type":"text","text":"incomplete"}}),
+        ),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    let history = kimi_read(dir.path(), cwd, &session).unwrap();
+    assert_eq!(history.archive, history.retained);
+    assert_eq!(history.archive.len(), 5);
+    assert_eq!(history.archive[1]["text"], "first");
+    assert_eq!(history.archive[3]["output"], "ok");
+    assert_eq!(history.archive[4]["text"], "second");
+}

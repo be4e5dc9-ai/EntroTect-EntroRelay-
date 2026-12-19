@@ -321,6 +321,8 @@ impl Engine {
         Ok(result)
     }
     async fn refresh_extensions(self: &Arc<Self>) {
+        // Parked SDKs have no active turn and may still host old MCP processes.
+        let _ = self.drain_standby().await;
         let current = self
             .residents
             .lock()

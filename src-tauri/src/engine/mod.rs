@@ -38,7 +38,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -71,12 +71,21 @@ struct Operations {
 
 struct Resident {
     claimed: AtomicBool,
+    warm_returns: AtomicUsize,
     chat: Value,
     engine: Harness,
     key: Value,
     connection: OnceCell<Arc<Connection>>,
     cancel: CancellationToken,
 }
+
+// Only managed SDKs with isolated API sessions can be held across a switch.
+// The timestamp also distinguishes successive leases of the same Arc.
+const SWITCH_GRACE: Duration = Duration::from_secs(90);
+// ZCode can retain an MCP worker group per resumed session. Even if the
+// grace timer keeps getting renewed, recycle the server on a later switch.
+const MAX_ZCODE_WARM_RETURNS: usize = 4;
+type Standby = HashMap<Harness, (tokio::time::Instant, Arc<Resident>)>;
 
 #[derive(Clone)]
 struct Approval {
@@ -90,6 +99,7 @@ pub struct Engine {
     emit: Emit,
     operations: Mutex<Operations>,
     residents: tokio::sync::Mutex<HashMap<String, Arc<Resident>>>,
+    standby: tokio::sync::Mutex<Standby>,
     catalog: Mutex<HashMap<String, (tokio::time::Instant, Value)>>,
     workspace: workspace::Workspace,
     usage: usage::Usage,
@@ -129,6 +139,7 @@ impl Engine {
                 ..Operations::default()
             }),
             residents: tokio::sync::Mutex::new(HashMap::new()),
+            standby: Default::default(),
             catalog: Mutex::new(HashMap::new()),
             workspace: workspace::Workspace::default(),
             usage: usage::Usage::new()?,
@@ -338,6 +349,7 @@ impl Engine {
             chat,
             engine,
             claimed: false.into(),
+            warm_returns: 0.into(),
             connection: OnceCell::new(),
             cancel: CancellationToken::new(),
         });
@@ -423,6 +435,7 @@ impl Engine {
                     engine: harness,
                     key,
                     claimed: true.into(),
+                    warm_returns: 0.into(),
                     connection: OnceCell::new(),
                     cancel: CancellationToken::new(),
                 });
@@ -525,6 +538,92 @@ impl Engine {
         Ok(())
     }
 
+    async fn leave_for_switch(self: &Arc<Self>, id: &str, chat: &Value) -> Result<()> {
+        let Some(slot) = self.residents.lock().await.remove(id) else {
+            return Ok(());
+        };
+        let h = slot.engine;
+        if !matches!(h, Harness::Deepseek | Harness::Zcode)
+            || (h == Harness::Zcode
+                && slot.warm_returns.load(Ordering::Relaxed) >= MAX_ZCODE_WARM_RETURNS)
+            || chat["state"] != "idle"
+            || !chat["bindings"][h.id()]["sessionId"].is_string()
+            || !slot
+                .connection
+                .get()
+                .is_some_and(|c| c.rpc.available() && !c.headless)
+            || self.runtime().configuration(chat, h).auth_mode != AuthMode::Api
+            || !self.runtime().settings.lock().unwrap().uses_managed(h)
+        {
+            return close_resident(slot).await;
+        }
+        let deadline = tokio::time::Instant::now() + SWITCH_GRACE;
+        let mut idle = self.standby.lock().await;
+        if self.operations.lock().unwrap().closing {
+            drop(idle);
+            return close_resident(slot).await;
+        }
+        let old = idle.insert(h, (deadline, slot));
+        drop(idle);
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            let Some(app) = weak.upgrade() else { return };
+            let mut idle = app.standby.lock().await;
+            if idle
+                .get(&h)
+                .is_some_and(|(expires, _)| *expires == deadline)
+            {
+                // Finish releasing the SDK's exclusive writer before any new resume.
+                if let Some((_, expired)) = idle.remove(&h) {
+                    let _ = close_resident(expired).await;
+                }
+            }
+        });
+        if let Some((_, old)) = old {
+            close_resident(old).await?;
+        }
+        Ok(())
+    }
+
+    async fn switch_candidate(&self, chat: Value, h: Harness) -> Result<Arc<Resident>> {
+        let key = self.resident_key(&chat, h)?;
+        if matches!(h, Harness::Deepseek | Harness::Zcode) {
+            let parked = self.standby.lock().await.remove(&h);
+            if let Some((deadline, slot)) = parked {
+                if deadline > tokio::time::Instant::now()
+                    && slot.chat["id"] == chat["id"]
+                    && slot.key == key
+                    && !slot.cancel.is_cancelled()
+                    && slot.connection.get().is_some_and(|c| c.rpc.available())
+                {
+                    if h == Harness::Zcode {
+                        slot.warm_returns.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return Ok(slot);
+                }
+                close_resident(slot).await?;
+            }
+        }
+        Ok(Arc::new(Resident {
+            key,
+            chat,
+            engine: h,
+            claimed: true.into(),
+            warm_returns: 0.into(),
+            connection: OnceCell::new(),
+            cancel: CancellationToken::new(),
+        }))
+    }
+
+    async fn drain_standby(&self) -> Result<()> {
+        let mut idle = self.standby.lock().await;
+        let results =
+            futures_util::future::join_all(idle.drain().map(|(_, (_, slot))| close_resident(slot)))
+                .await;
+        results.into_iter().collect()
+    }
+
     async fn trim_residents(&self, id: &str, harness: Harness) {
         let busy = {
             let state = self.operations.lock().unwrap();
@@ -580,6 +679,7 @@ impl Engine {
         );
         let _ = wait.await;
         self.runtime().relay.close();
+        let _ = self.drain_standby().await;
         let slots = std::mem::take(&mut *self.residents.lock().await);
         let _ = futures_util::future::join_all(slots.into_values().map(close_resident)).await;
         self.runtime().host.stop_all();
@@ -624,6 +724,7 @@ impl Engine {
                 )
             };
             if changed {
+                self.drain_standby().await?;
                 let slots = std::mem::take(&mut *self.residents.lock().await);
                 for result in
                     futures_util::future::join_all(slots.into_values().map(close_resident)).await
@@ -736,6 +837,17 @@ impl Engine {
                 || window_shrank
                 || chat["rebuild"] == true);
         let moving_session = moving_session || needs_seed;
+        // Keep the source available until the target has passed native verification.
+        // ZCode login uses a per-prompt CLI and cannot adopt a server connection.
+        let candidate = if switching
+            && revision > 0
+            && (target != Harness::Zcode
+                || self.runtime().configuration(&destination, target).auth_mode == AuthMode::Api)
+        {
+            Some(self.switch_candidate(destination, target).await?)
+        } else {
+            None
+        };
         if switching {
             let mut progress = original.clone();
             progress["state"] = json!("syncing");
@@ -781,19 +893,25 @@ impl Engine {
             }
             if needs_seed {
                 chat.as_object_mut().unwrap().remove("rebuild");
-                self.handoff(&mut chat, &original, target, "", false)
+                self.handoff(&mut chat, &original, target, "", false, candidate.as_ref())
                     .await?;
             } else if moving_session && revision > 0 && !relocating {
                 chat["handoff"] = json!({"mode":"resume","target":target,"revision":revision});
-                if let Err(error) = self.context.verify(&chat, target).await {
+                let live = if let Some(slot) = &candidate {
+                    Some(self.initialize_resident(slot, true).await?)
+                } else {
+                    None
+                };
+                if let Err(error) = self.context.verify(&chat, target, live.as_ref()).await {
                     if !handoff::missing(&error) {
                         return Err(error);
                     }
-                    self.handoff(&mut chat, &original, target, "", true).await?;
+                    self.handoff(&mut chat, &original, target, "", true, candidate.as_ref())
+                        .await?;
                 }
             }
             if switching {
-                self.release(id).await?;
+                self.leave_for_switch(id, &original).await?;
             }
             if !switching && !relocating && target == Harness::Zcode {
                 if let Some(id) = nonempty(&chat["bindings"]["zcode"]["sessionId"]) {
@@ -811,12 +929,27 @@ impl Engine {
             }
             chat.as_object_mut().unwrap().remove("contextUsage");
             chat.as_object_mut().unwrap().remove("turnMetrics");
-            self.state(&mut chat, "idle", None)?;
+            if let Some(slot) = candidate.as_ref().filter(|s| s.connection.initialized()) {
+                let mut entries = self.residents.lock().await;
+                if self.operations.lock().unwrap().closing {
+                    bail!("应用正在退出");
+                }
+                self.state(&mut chat, "idle", None)?;
+                entries.insert(id.to_owned(), slot.clone());
+            } else {
+                self.state(&mut chat, "idle", None)?;
+            }
             self.remember(target, Some(id));
             Ok::<_, anyhow::Error>(())
         }
         .await;
         if let Err(error) = prepared {
+            if let Some(slot) = candidate {
+                let _ = close_resident(slot).await;
+                if target == Harness::Zcode {
+                    let _ = self.context.cleanup_provider(&chat);
+                }
+            }
             if switching {
                 self.emit(json!({"type":"conversation","conversation":original}));
             }

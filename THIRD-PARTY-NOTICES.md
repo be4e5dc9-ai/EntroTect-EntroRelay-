@@ -19,7 +19,7 @@ The runtime packages and their license and notice files are under `runtimes/`.
 
 ## Node.js
 
-Node.js v24.18.0 is bundled as the standalone harness runtime. Its license and
+Node.js v24.24.0 is bundled as the standalone harness runtime. Its license and
 third-party notices are included in `runtimes/node/LICENSE`.
 
 ## Product identification icons

@@ -563,7 +563,7 @@ fn Connection(p: Preferences, engine: &'static str) -> impl IntoView {
                     <select prop:value=move ||p.cfg(engine,"reasoning") on:change=move |e|p.field(engine,"reasoning",json!(event_target_value(&e)))>
                         <option value="">"auto"</option>
                         {move ||items(&capabilities()["levels"]).iter().map(|level|{
-                            let id=txt(&level["id"]).to_owned();let title=txt(&level["label"]).to_owned();
+                            let id=txt(&level["id"]).to_owned();let title=ui.lang.effort(&id,txt(&level["label"]));
                             view!{<option value=id.clone() selected=move ||p.cfg(engine,"reasoning")==id>{title}</option>}
                         }).collect_view()}
                     </select>

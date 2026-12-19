@@ -6,9 +6,9 @@
 
 EntroTect 是基于 Tauri 2 的 Windows 桌面应用。每条对话可以独立选择 Harness 和模型。内置引擎 EntroRelay 保存对话历史，并为工作台内选中的 Harness 准备续聊内容。
 
-当前版本 **0.9.2 Beta 1**，支持 **Windows x64**，提供简体中文和英文界面。
+当前版本 **0.9.2 Beta 3**，支持 **Windows x64**，提供简体中文和英文界面。
 
-[下载 Beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.2-beta.1) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
+[下载 Beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.2-beta.3) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
 ![EntroTect 0.9.0 Beta 1 的演示工作区，展示对话活动和文件预览](docs/images/workspace-0.9.0-beta.1.png)
 

@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {mkdir,mkdtemp,readFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,readdir} from 'node:fs/promises';
 import path from 'node:path';
 import {launchTauri} from './tauri-launch';
 import {modelFixture} from './fixture-server';
@@ -79,4 +79,65 @@ test('Rust prewarms Codex, keeps the same resident across normal and interrupted
     process.kill(app.pid);
     await Promise.all(children.map(gone));
   }finally{await app?.close();await fixture.close();}
+});
+
+test('Codex uses the model-advertised Ultra and Persistent efforts on the wire', async () => {
+  const data = await mkdtemp(path.resolve('.local/codex-efforts-'));
+  const workspace = path.join(data, 'project');
+  await mkdir(workspace);
+  const fixture = await modelFixture();
+  const model = 'gpt-6.3-astra';
+  let app: Awaited<ReturnType<typeof launchTauri>> | undefined;
+  try {
+    await atomicJson(path.join(data, 'settings.json'), {
+      defaultWorkspace: workspace, startup: { followLast: false }, autoAppUpdate: false,
+      agents: { codex: { ...defaultAgentConnection('codex'), home: path.join(data, 'home'),
+        authMode: 'api', baseUrl: fixture.origin + '/v1', model } },
+    });
+    app = await launchTauri({ ...process.env, ENTROTECT_DATA_DIR: data });
+    const page = await app.firstWindow();
+    const { id, levels } = await page.evaluate(async ({ workspace, model }) => {
+      const api = window.entrotect!;
+      await api.saveSettings((await api.bootstrap()).settings, { codex: 'local-fixture-only' });
+      const chat = await api.createConversation(workspace, 'codex');
+      await api.selectModel(chat.id, model);
+      const catalog = await api.nativeModels({ workspace, harness: 'codex', modelId: model });
+      return { id: chat.id, levels: catalog.reasoning.levels.map(item => item.id) };
+    }, { workspace, model });
+    expect(levels).toEqual(expect.arrayContaining(['ultra', 'persistent']));
+    await expect(page.evaluate(id => window.entrotect!.selectReasoning(id, 'invented'), id)).rejects.toThrow();
+    await page.reload();
+    await page.locator('.conversation-row').first().click({ timeout: 8000 });
+    const trigger = page.locator('.reasoning-trigger');
+    await trigger.click({ timeout: 8000 });
+    const picker = page.locator('.reasoning-popover');
+    await expect(picker.getByRole('button', { name: 'Ultra', exact: true })).toBeVisible();
+    await expect(picker.getByRole('button', { name: '持续', exact: true })).toBeVisible();
+    expect(await picker.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    // Codex owns the UI aliases. Check both the native turn and the resolved API request.
+    for (const [effort, resolved] of [['ultra', 'xhigh'], ['persistent', 'disabled']]) {
+      const label = effort === 'ultra' ? 'Ultra' : '持续';
+      await trigger.click();
+      await picker.getByRole('button', { name: label, exact: true }).click();
+      await expect(trigger.locator('strong')).toHaveText(label);
+      await page.keyboard.press('Escape');
+      await page.evaluate(({ id, effort }) => window.entrotect!.send(id, 'TEST-' + effort), { id, effort });
+      await expect.poll(async () => {
+        const { conversation } = await page.evaluate(id => window.entrotect!.loadConversation(id), id);
+        return conversation.error ?? conversation.state;
+      }, { timeout: 25000 }).toBe('idle');
+      const request = fixture.requests.filter(r => r.path.endsWith('/responses')).at(-1);
+      expect(request?.body.reasoning?.effort).toBe(resolved);
+      const sessions = path.join(data, 'agents', 'codex', 'sessions');
+      const rollout = (await readdir(sessions, { recursive: true })).find(file => file.endsWith('.jsonl'));
+      expect(rollout).toBeTruthy();
+      const turns = (await readFile(path.join(sessions, rollout!), 'utf8')).trim().split(/\r?\n/)
+        .map(line => JSON.parse(line)).filter(row => row.type === 'turn_context');
+      expect(turns.at(-1)?.payload).toMatchObject({ model, effort });
+    }
+  } finally {
+    await app?.close();
+    await fixture.close();
+  }
 });

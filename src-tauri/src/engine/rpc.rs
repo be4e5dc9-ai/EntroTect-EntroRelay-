@@ -127,6 +127,10 @@ impl Rpc {
         !self.closed.load(Ordering::Acquire)
     }
 
+    pub fn job_counters(&self) -> Option<Value> {
+        self.host.job_counters(&self.token)
+    }
+
     fn receive(&self, frame: Value) {
         let raw = text(&frame["text"]);
         match text(&frame["kind"]) {

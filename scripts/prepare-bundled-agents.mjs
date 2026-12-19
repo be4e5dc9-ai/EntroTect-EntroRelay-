@@ -6,15 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const releases = {
-  kimi: { version: '2.5.2', integrity: 'sha512-a7UuugqQuPBHB2ZMiu8ezAFIwJ0dn6xanuRnTqa2pXXu12ng7kvigAlXy47TxNKpnyj8vgaNStedTv4kbqSCuA==' },
-  opencode: { version: '1.19.5', integrity: 'sha512-xCVbrA8A/qQTAdBIKyhK5tx3/mcq18yF82Mi8phry0MJb2631nnnpxF9m6FFfWAVHyer4qFGrO7hbWXesHQ1Gg==' },
-  codex: { version: '0.167.0', integrity: 'sha512-duPCBwflc8qhQdLekbL8fDYF646tW4gj0/l9BDnsVhEzoqm6OwxMAJXDFwSOLUUJPCmjBeM+eHYAx4fP/hwfjg==' },
+  kimi: { version: '2.10.1', integrity: 'sha512-8E6z6esfQnTYaiKuXOMrcjdz9Yh32H7MALFDU4cRXtHRFn8VI3/8WsGHxd5epO15SSp9w+fq3RxJVsppSQuYug==' },
+  opencode: { version: '1.19.6', integrity: 'sha512-qCh34hNhX4yaNmOfXZXjxbai5Y/HXgTgWKaTk/5TfDEAs+0QWr9OFiebJU/J3tvZnCLktjsEMAXJsoYwKI2mxg==' },
+  codex: { version: '0.179.0', integrity: 'sha512-+5PWoSzczP4pq5IiBTSSyQme0kbpYBRYqKbpZ8lxkH3InEa93WlHhYEAJ/yWem1zE2/YboHeF4hgoSC8Aj+mdg==' },
 };
 const notices = {
-  opencode: { LICENSE: ['anomalyco/opencode/v1.19.5/LICENSE', '625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b'] },
+  opencode: { LICENSE: ['anomalyco/opencode/v1.19.6/LICENSE', '625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b'] },
   codex: {
-    LICENSE: ['openai/codex/rust-v0.167.0/LICENSE', 'd17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc'],
-    NOTICE: ['openai/codex/rust-v0.167.0/NOTICE', '9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915'],
+    LICENSE: ['openai/codex/rust-v0.179.0/LICENSE', 'd17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc'],
+    NOTICE: ['openai/codex/rust-v0.179.0/NOTICE', '9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915'],
   },
 };
 

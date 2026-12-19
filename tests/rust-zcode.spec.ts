@@ -100,8 +100,20 @@ test('ZCode pauses at prompt admission and during streaming without replacing it
     }).toBe('idle');
     const residents = async () => {
       const script = `Get-CimInstance Win32_Process -Filter "ParentProcessId=${app.pid} AND Name='node.exe'" | Where-Object { $_.CommandLine -match 'zcode.+agent-server' } | Select-Object -ExpandProperty ProcessId`;
-      const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
-      return stdout.trim().split(/\s+/).filter(Boolean);
+      const run = promisify(execFile);
+      const args = ['-NoProfile', '-NonInteractive', '-Command'];
+      try {
+        const { stdout } = await run('powershell.exe', [...args, script], { windowsHide: true });
+        return stdout.trim().split(/\s+/).filter(Boolean);
+      } catch (error) {
+        // WMI can cancel snapshots during process churn. This isolated profile
+        // launches only ZCode as a direct child using the packaged node.exe.
+        if (!/0x80041032|0x80004005/i.test(String(error)) || !process.env.ENTROTECT_RUNTIME_DIR) throw error;
+        const snapshot = `$node = Join-Path $env:ENTROTECT_RUNTIME_DIR 'node/node.exe'
+          Get-Process -Name node | Where-Object { $_.Parent.Id -eq ${app.pid} -and $_.Path -eq $node } | Select-Object -ExpandProperty Id`;
+        const { stdout } = await run('pwsh.exe', [...args, snapshot], { windowsHide: true });
+        return stdout.trim().split(/\s+/).filter(Boolean);
+      }
     };
     await send('ZCODE-START');
     await idle();

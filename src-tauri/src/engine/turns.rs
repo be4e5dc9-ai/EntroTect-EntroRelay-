@@ -48,6 +48,7 @@ struct Running<'a> {
     native_error: Option<String>,
     command_item: Option<Value>,
     native_command: Option<String>,
+    last_acp_phase: &'static str,
 }
 
 impl Engine {
@@ -272,7 +273,7 @@ impl Engine {
             chat["attachmentReserve"] = json!(delivery.reserve);
             chat["forceShrink"] = json!(overflow || used + delivery.reserve > budget);
             let source = chat.clone();
-            self.handoff(chat, &source, engine, &input.text, true)
+            self.handoff(chat, &source, engine, &input.text, true, None)
                 .await?;
             for key in [
                 "contextUsage",
@@ -337,7 +338,7 @@ impl Engine {
                 if revision > 0 && prior["extensionStamp"].as_str().is_some_and(|s| s != stamp) {
                     self.context.prepare(chat, engine, None).await?;
                     let source = chat.clone();
-                    self.handoff(chat, &source, engine, &input.text, true)
+                    self.handoff(chat, &source, engine, &input.text, true, None)
                         .await?;
                     binding = self.context.binding(chat, engine);
                     delivery = self.delivery(
@@ -610,6 +611,7 @@ impl Engine {
             native_error: None,
             command_item: command.as_ref().map(|_| item.clone()),
             native_command: None,
+            last_acp_phase: "prompt",
         };
         let mut result = match engine {
             Harness::Deepseek => {
@@ -1072,9 +1074,38 @@ impl Running<'_> {
         events: &mut broadcast::Receiver<Event>,
         chat: &mut Value,
     ) -> Result<Arc<Value>> {
+        let since = std::time::Instant::now();
         loop {
-            match events.recv().await? {
+            // A quiet ACP stream can mean a slow model, a tool or local processing.
+            // Sample only prolonged gaps. Never cancel or replay an accepted prompt.
+            let event = if self.engine == Harness::Opencode {
+                match tokio::time::timeout(Duration::from_secs(15), events.recv()).await {
+                    Ok(event) => event?,
+                    Err(_) => {
+                        let _ = self.desk.store().append(&self.id, "native", &json!({
+                            "kind":"acp-quiet","harness":self.engine,"time":now_ms(),
+                            "revision":chat["revision"],"phase":self.last_acp_phase,
+                            "quietMs":since.elapsed().as_millis(),
+                            "job":self.connection.rpc.job_counters(),
+                        }));
+                        continue;
+                    }
+                }
+            } else {
+                events.recv().await?
+            };
+            match event {
                 Event::Frame(frame) => {
+                    if self.engine == Harness::Opencode && frame["params"]["sessionId"] == self.session {
+                        let update = &frame["params"]["update"];
+                        self.last_acp_phase = match text(&update["sessionUpdate"]) {
+                            "tool_call" => "tool",
+                            "tool_call_update" if matches!(text(&update["status"]), "completed" | "failed") => "after-tool",
+                            "tool_call_update" => "tool",
+                            "agent_message_chunk" | "agent_thought_chunk" => "stream",
+                            _ => self.last_acp_phase,
+                        };
+                    }
                     self.record(chat, &frame).await?;
                     return Ok(frame);
                 }

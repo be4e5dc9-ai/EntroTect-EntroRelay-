@@ -165,6 +165,32 @@ struct Registry {
 pub struct RuntimeHost(Arc<Mutex<Registry>>);
 
 impl RuntimeHost {
+    /// Cumulative counters for the owned process tree, without reading command lines.
+    pub(crate) fn job_counters(&self, token: &str) -> Option<Value> {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAndIoAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION,
+        };
+        let job = self.0.lock().ok()?.processes.get(token)?.job.clone();
+        let mut stats = JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION::default();
+        // The Arc keeps the handle alive and the output buffer matches the info class.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.0.as_raw_handle(),
+                JobObjectBasicAndIoAccountingInformation,
+                std::ptr::addr_of_mut!(stats).cast(),
+                std::mem::size_of_val(&stats) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then(|| json!({
+            "cpuMs": (stats.BasicInfo.TotalUserTime + stats.BasicInfo.TotalKernelTime) / 10_000,
+            "processes": stats.BasicInfo.ActiveProcesses,
+            "readBytes": stats.IoInfo.ReadTransferCount,
+            "writtenBytes": stats.IoInfo.WriteTransferCount,
+        }))
+    }
+
     pub fn dispatch(&self, method: &str, request: &Value, notify: Notify) -> io::Result<Value> {
         let token = required(request, "token")?;
         match method {

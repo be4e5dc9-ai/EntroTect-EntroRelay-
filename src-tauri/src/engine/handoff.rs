@@ -1,8 +1,8 @@
-use super::{common::*, history, Engine};
+use super::{common::*, history, runtime::Connection, Engine, Resident};
 use anyhow::{bail, Context, Result};
 use entrotect_core::native;
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 pub(super) fn missing(e: &anyhow::Error) -> bool {
@@ -168,6 +168,7 @@ impl Engine {
         target: Harness,
         input: &str,
         recovery: bool,
+        candidate: Option<&Arc<Resident>>,
     ) -> Result<()> {
         let id = field(chat, "id")?.to_owned();
         let path = self.store().directory(&id)?.join("handoff.json");
@@ -268,6 +269,15 @@ impl Engine {
         let mut journal = json!({"status":"pending","workspace":chat["workspace"],"budget":budget,"target":target,"revision":chat["revision"],"modelId":chat["modelId"],"sourceFile":file,"file":active_file});
         native::write_json(&path, &journal)?;
         let mut binding = None;
+        // ZCode's initial list probe creates the database before we seed it.
+        // Codex needs the same app-server for injection and the first turn.
+        let mut live = if let Some(slot) =
+            candidate.filter(|_| matches!(target, Harness::Codex | Harness::Zcode))
+        {
+            Some(self.initialize_resident(slot, true).await?)
+        } else {
+            None
+        };
         // Only a verified native prefix permits an append. Never replay a possibly accepted delta.
         if !recovery
             && target == Harness::Codex
@@ -286,7 +296,10 @@ impl Engine {
                     json!({"file":active_file,"view":"resume","policy":"bounded-v1"});
                 journal["binding"] = intended;
                 native::write_json(&path, &journal)?;
-                if let Some(n) = self.try_codex_delta(&plan, &prior, rows(&entries)).await? {
+                if let Some(n) = self
+                    .try_codex_delta(&plan, &prior, rows(&entries), live.as_ref())
+                    .await?
+                {
                     transferred = n;
                     strategy = "delta";
                     let mut b = prior;
@@ -296,9 +309,19 @@ impl Engine {
                 }
             }
         }
-        let mut b = match binding {
-            Some(b) => b,
-            None => self.context.seed(&plan, target).await?,
+        let mut b = match (binding, candidate) {
+            (Some(b), _) => b,
+            (None, Some(slot)) if live.is_none() => {
+                // Native file/CLI import and process startup are independent.
+                // Always join both so failure can close a fully started child.
+                let (ready, seeded) = tokio::join!(
+                    self.initialize_resident(slot, true),
+                    self.context.seed(&plan, target, None)
+                );
+                live = Some(ready?);
+                seeded?
+            }
+            (None, _) => self.context.seed(&plan, target, live.as_ref()).await?,
         };
         b["replayAttachments"] = json!(true);
         // Image blocks are not represented in a text-only Codex delta. Keep
@@ -311,18 +334,29 @@ impl Engine {
         journal["report"] = json!({"mode":strategy,"target":target,"revision":chat["revision"],"budget":budget,"estimated":size,"kept":count,"sent":transferred,"omitted":retained.len()-count,"summary":summary,"opaque":chat["opaqueSummary"],"window":self.window(chat)});
         journal["binding"] = b.clone();
         native::write_json(&path, &journal)?;
-        self.context.verify(&plan, target).await?;
-        if strategy == "delta" {
+        self.context.verify(&plan, target, live.as_ref()).await?;
+        // An already open Codex thread can be returned from the client cache.
+        // Check its on-disk prefix too, including newly injected full histories.
+        if strategy == "delta"
+            || (target == Harness::Codex && live.is_some() && b["sessionId"].is_string())
+        {
             let actual = self
                 .context
-                .read_agent(&plan, target, &b, None, None, &super::context::Cursor::None)
+                .read_agent(
+                    &plan,
+                    target,
+                    &b,
+                    live.as_ref(),
+                    None,
+                    &super::context::Cursor::None,
+                )
                 .await?;
             let expected = self.context.call(&plan, "agentEntries", &active_file)?;
             if !history::prefix_matches(
                 &history::completed(&actual.retained),
                 &history::completed(rows(&expected)),
             ) {
-                bail!("增量写入校验失败，保留原会话。再次切换将安全重建。")
+                bail!("Codex 写入校验失败，保留原会话。再次切换将安全重建。")
             }
         }
         journal["status"] = json!("verified");
@@ -333,7 +367,7 @@ impl Engine {
     }
 
     async fn confirm_handoff(&self, plan: &Value, h: Harness, file: &Value) -> Result<()> {
-        self.context.verify(plan, h).await?;
+        self.context.verify(plan, h, None).await?;
         let b = &plan["bindings"][h.id()];
         let (actual, expected) = if h.agent() {
             let a = self
@@ -364,14 +398,19 @@ impl Engine {
         chat: &Value,
         prior: &Value,
         entries: &[Value],
+        live: Option<&Arc<Connection>>,
     ) -> Result<Option<usize>> {
         let workspace = field(chat, "workspace")?;
         let model = text(&chat["modelId"]);
         let id = field(prior, "sessionId")?;
-        let client = self
-            .runtime()
-            .connect_agent(Harness::Codex, Path::new(workspace), false, model)
-            .await?;
+        let client = match live {
+            Some(client) => client.clone(),
+            None => {
+                self.runtime()
+                    .connect_agent(Harness::Codex, Path::new(workspace), false, model)
+                    .await?
+            }
+        };
         let result = async {
             let history = match history::codex_read(&client, id).await {
                 Ok(h) => h,
@@ -403,7 +442,9 @@ impl Engine {
             Ok(Some(entries.len() - n))
         }
         .await;
-        client.rpc.close().await?;
+        if live.is_none() {
+            client.rpc.close().await?;
+        }
         result
     }
 }

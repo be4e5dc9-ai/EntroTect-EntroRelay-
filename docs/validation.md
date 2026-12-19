@@ -104,3 +104,48 @@ harness-bridge 0.3.3 and standalone Node 24.18.0.
 - Native-login model selection retains the canonical spelling from native
   defaults (for example `GLM-5.3`) when the app uses an equivalent lowercase ID;
   the native CLI first-turn low-effort test covers this configuration.
+
+## Windows x64 local build · 2026-12-19
+
+The local build uses Node 24.24.0, DeepSeek Harness 0.3.0-rc.4 (npm latest),
+ZCode 4.0.0 (CLI 0.18.0), Kimi Code 2.10.1, OpenCode 1.19.6 and Codex 0.179.0.
+These are the bundled runtimes for this checkout. Older published archives keep
+their original binaries.
+
+- The desktop suites run the native processes with temporary profiles and local
+  model endpoints. They cover project file and web previews, managed Skills and
+  MCP calls in all five runtimes, plus continuation through all five from a
+  compacted conversation. Kimi 2.10 writes replies as loop events. A mixed
+  history test covers earlier assistant records, completed steps, tool results
+  and an unfinished step.
+- The Codex test selects Ultra and Persistent through the UI and checks the
+  native turn context and the local Responses request. It does not measure
+  delegation quality or the duration of a remote task.
+- Run `pnpm exec playwright test tests/sidebar-resize.spec.ts tests/window-controls.spec.ts`
+  with `ENTROTECT_TEST_EXE` pointing to the staged Windows executable.
+  The stress case uses 400 synthetic replies and sends 10 pointer moves per
+  animation frame for 100 frames on each side. It checks the actual pane width,
+  counts style writes and reports frame intervals. The separate pointer test
+  checks cancellation, keyboard changes, double-click reset and persistence.
+  Timing varies with display refresh rate, window visibility and machine load.
+
+## Windows x64 handoff checks · 2026-12-20
+
+Run `pnpm exec playwright test tests/relay-upgrade.spec.ts -g "warm returns|quiet OpenCode|twenty directed"`
+against the staged desktop build. These cases use real harness processes and a local HTTP fixture.
+
+- A managed API process can be parked for 90 seconds after leaving DeepSeek
+  or ZCode. A return must match the conversation, project, model, runtime
+  configuration and extension stamp. The test checks process IDs and message
+  continuity, including a fresh ZCode process after four warm returns.
+- The OpenCode fixture delays its response for 17 seconds. Check for an
+  `acp-quiet` entry in the conversation's `native.jsonl` and exactly one HTTP
+  request containing the test prompt. The entry records the last observed
+  phase and cumulative Windows job counters. Compare successive samples to
+  estimate CPU time and I/O during a gap. A gap alone does not indicate a
+  failed request and does not trigger a retry.
+- For a live run, rotate DeepSeek, ZCode, Kimi Code, OpenCode and Codex five
+  times in one conversation. Use a disposable project and validate all prior
+  changes after every stage. Compare the 24 switch calls separately from
+  model and tool execution. Record the first ZCode launch separately from
+  the four returns, and exclude initial DeepSeek startup from switch times.

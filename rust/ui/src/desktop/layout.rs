@@ -26,7 +26,8 @@ struct Drag {
     pointer: i32,
     origin: i32,
     width: i32,
-    edge: i32,
+    next: i32,
+    drawn: i32,
     limit: i32,
 }
 
@@ -34,7 +35,7 @@ struct Drag {
 struct Resize {
     ui: Ui,
     root: NodeRef<html::Div>,
-    guide: NodeRef<html::Div>,
+    scheduled: StoredValue<bool>,
     handles: [NodeRef<html::Div>; 2],
     widths: StoredValue<[i32; 2]>,
     preferences: StoredValue<[Option<i32>; 2]>,
@@ -62,7 +63,7 @@ impl Resize {
         Self {
             ui,
             root: NodeRef::new(),
-            guide: NodeRef::new(),
+            scheduled: StoredValue::new(false),
             handles: [NodeRef::new(), NodeRef::new()],
             widths: StoredValue::new(DEFAULT),
             preferences: StoredValue::new(preferences),
@@ -134,22 +135,22 @@ impl Resize {
         let Some(root) = self.root.get_untracked() else {
             return;
         };
+        let size = root.client_width();
         self.widths.set_value(widths);
         let wide = widths[1] >= 570;
         if self.wide.get_untracked() != wide {
             self.wide.set(wide);
         }
         for side in 0..2 {
-            let _ = HtmlElement::style(&root).set_property(
-                &format!("--{}-width", SIDES[side]),
-                &format!("{}px", widths[side]),
-            );
+            let value = format!("{}px", widths[side]);
+            let style = HtmlElement::style(&root);
+            let _ = style.set_property(&format!("--{}-width", SIDES[side]), &value);
+            // Keep the inner content at its resting size while the pane slides closed.
+            let _ = style.set_property(&format!("--{}-rest", SIDES[side]), &value);
             if let Some(handle) = self.handles[side].get_untracked() {
                 let _ = handle.set_attribute("aria-valuenow", &widths[side].to_string());
-                let _ = handle.set_attribute(
-                    "aria-valuemax",
-                    &self.limit(side, root.client_width(), widths).to_string(),
-                );
+                let _ = handle
+                    .set_attribute("aria-valuemax", &self.limit(side, size, widths).to_string());
             }
         }
     }
@@ -199,21 +200,45 @@ impl Resize {
             pointer: event.pointer_id(),
             origin: event.client_x(),
             width,
-            edge: if side == 0 {
-                width
-            } else {
-                root.client_width() - width
-            },
+            next: width,
+            drawn: width,
             limit: self.limit(side, root.client_width(), widths),
         }));
-        self.draw(event.client_x());
         let _ = root.set_attribute("data-resizing", SIDES[side]);
     }
     fn draw(self, position: i32) {
-        if let (Some(drag), Some(guide)) = (self.drag.get_value(), self.guide.get_untracked()) {
-            let end = drag.edge + (drag_width(drag, position) - drag.width) * direction(drag.side);
-            let _ = HtmlElement::style(&guide)
-                .set_property("transform", &format!("translateX({end}px)"));
+        let changed = self.drag.try_update_value(|drag| {
+            let Some(drag) = drag else { return false };
+            drag.next = drag_width(*drag, position);
+            drag.next != drag.drawn
+        });
+        if changed != Some(true) || self.scheduled.get_value() {
+            return;
+        }
+        self.scheduled.set_value(true);
+        request_animation_frame(move || {
+            if self.scheduled.try_set_value(false).is_some() {
+                return;
+            }
+            let Some(mut drag) = self.drag.get_value() else {
+                return;
+            };
+            if drag.next != drag.drawn {
+                drag.drawn = drag.next;
+                self.drag.set_value(Some(drag));
+                self.paint(drag.side, drag.drawn);
+            }
+        });
+    }
+    // The registered width is local to the grid. Avoid layout reads, reactive
+    // breakpoints, storage, and resizing the embedded browser until pointerup.
+    fn paint(self, side: usize, width: i32) {
+        if let Some(root) = self.root.get_untracked() {
+            let _ = HtmlElement::style(&root)
+                .set_property(&format!("--{}-width", SIDES[side]), &format!("{width}px"));
+            if let Some(handle) = self.handles[side].get_untracked() {
+                let _ = handle.set_attribute("aria-valuenow", &width.to_string());
+            }
         }
     }
     fn finish(self, position: Option<i32>) {
@@ -225,11 +250,11 @@ impl Resize {
                 let _ = handle.release_pointer_capture(drag.pointer);
             }
         }
-        if let Some(position) = position {
-            let width = drag_width(drag, position);
-            if width != drag.width {
-                self.set_width(drag.side, Some(width));
-            }
+        let width = position.map_or(drag.width, |x| drag_width(drag, x));
+        if width != drag.width {
+            self.set_width(drag.side, Some(width));
+        } else if drag.drawn != width {
+            self.paint(drag.side, width);
         }
         if let Some(root) = self.root.get_untracked() {
             let _ = root.remove_attribute("data-resizing");
@@ -240,6 +265,12 @@ impl Resize {
         let Some(root) = self.root.get_untracked() else {
             return;
         };
+        if self.drag.get_value().is_some() {
+            if event.key() == "Escape" {
+                self.finish(None);
+            }
+            return;
+        }
         let widths = self.widths.get_value();
         let step = if event.shift_key() { 32 } else { 12 } * direction(side);
         let limit = self.limit(side, root.client_width(), widths);
@@ -331,7 +362,15 @@ pub fn Workspace(ui: Ui) -> impl IntoView {
             resize.finish(Some(event.client_x()));
         }
     });
-    let cancel = window_event_listener(leptos::ev::pointercancel, move |_| resize.finish(None));
+    let cancel = window_event_listener(leptos::ev::pointercancel, move |event| {
+        if resize
+            .drag
+            .get_value()
+            .is_some_and(|d| d.pointer == event.pointer_id())
+        {
+            resize.finish(None);
+        }
+    });
     let blur = window_event_listener(leptos::ev::blur, move |_| resize.finish(None));
     on_cleanup(move || {
         pointer.remove();
@@ -364,7 +403,6 @@ pub fn Workspace(ui: Ui) -> impl IntoView {
                 <Inspector ui reading=resize.reading wide=resize.wide/>
                 <Handle resize side=1/>
             </div>
-            <div node_ref=resize.guide class="pane-resize-guide" aria-hidden="true"></div>
         </div>
     }
 }

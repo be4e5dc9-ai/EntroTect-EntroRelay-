@@ -25,7 +25,7 @@ test('native maximize state, sidebar directions and official brand assets',async
   const leftPane=page.locator('.workspace-pane').first(),rightPane=page.locator('.project-pane');
   const width=(pane:typeof leftPane)=>pane.evaluate(node=>node.getBoundingClientRect().width);
   const workspace=page.locator('.workspace-layout');
-  await expect(workspace).toHaveCSS('transition-property','--left-open, --right-open');
+  await expect(workspace).toHaveCSS('transition-property','--left-open, --right-open, --left-width, --right-width');
   await expect(collapseLeft.locator('.lucide-panel-left-close')).toBeVisible();await collapseLeft.click();
   await expect.poll(()=>width(leftPane)).toBe(0);
   const expandLeft=page.getByRole('button',{name:'展开侧边栏',exact:true});
@@ -42,7 +42,7 @@ test('native maximize state, sidebar directions and official brand assets',async
   const rightHandle=page.getByRole('separator',{name:'调整右侧栏宽度'});
   const leftStart=Number(await leftHandle.getAttribute('aria-valuenow'));
   const rightStart=Number(await rightHandle.getAttribute('aria-valuenow'));
-  const guide=workspace.locator('.pane-resize-guide');
+  const saved=()=>page.evaluate(()=>localStorage.getItem('entrotect.workspacePaneWidths'));
   await expect.poll(()=>width(rightPane)).toBe(rightStart);
   for(const [handle,pane,distance] of [[leftHandle,leftPane,-24],[rightHandle,rightPane,24]] as const){
    const initial=await width(pane);
@@ -53,8 +53,9 @@ test('native maximize state, sidebar directions and official brand assets',async
    },{once:true}));
    await page.mouse.move(x,y);
    await page.mouse.down();
-   await expect(guide).toBeVisible();
-   const guideStart=(await guide.boundingBox())!.x;
+   await expect(workspace).toHaveAttribute('data-resizing',distance<0?'left':'right');
+   await expect(workspace).toHaveCSS('transition-property','none');
+   const before=await saved();
    // Exercise the same drag when WebView2 delivers moves to the content under the pointer.
    await handle.evaluate(element=>{
     const id=Number(element.dataset.testPointerId);
@@ -62,12 +63,22 @@ test('native maximize state, sidebar directions and official brand assets',async
     delete element.dataset.testPointerId;
    });
    await page.mouse.move(x-distance,y,{steps:5});
-   await expect.poll(async()=>(await guide.boundingBox())?.x).toBe(guideStart-distance);
+   await expect.poll(()=>width(pane)).toBe(initial+24);
    await page.mouse.move(x+distance,y,{steps:5});
-   await expect.poll(async()=>(await guide.boundingBox())?.x).toBe(guideStart+distance);
-   expect(await width(pane)).toBe(initial);
+   await expect.poll(()=>width(pane)).toBe(initial-24);
+   await expect(handle).toHaveAttribute('aria-valuenow',String(initial-24));
+   expect(await saved()).toBe(before);
    await page.mouse.up();
-   await expect(guide).toBeHidden();
+   await expect(workspace).not.toHaveAttribute('data-resizing',/./);
+   expect(await saved()).not.toBe(before);
+   const committed=await saved();
+   await page.mouse.down();
+   await page.mouse.move(x,y);
+   await expect.poll(()=>width(pane)).toBe(initial);
+   await page.keyboard.press('Escape');
+   await page.mouse.up();
+   await expect.poll(()=>width(pane)).toBe(initial-24);
+   expect(await saved()).toBe(committed);
   }
   await expect.poll(()=>width(leftPane)).toBe(leftStart-24);
   await expect.poll(()=>width(rightPane)).toBe(rightStart-24);
@@ -85,7 +96,7 @@ test('native maximize state, sidebar directions and official brand assets',async
   await expect(page.getByRole('complementary',{name:'项目侧栏'})).toBeHidden();
   await expect.poll(()=>width(rightPane)).toBe(0);
   await page.emulateMedia({reducedMotion:'reduce'});
-  await expect(workspace).toHaveCSS('transition-duration','0s, 0s');
+  await expect(workspace).toHaveCSS('transition-duration','0s, 0s, 0s, 0s');
   async function loaded(brand:string){
    const image=page.locator(`img[data-brand="${brand}"]`).first();
    await expect(image).toBeVisible();await expect.poll(()=>image.evaluate(node=>(node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);

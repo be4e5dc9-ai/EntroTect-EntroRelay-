@@ -38,6 +38,7 @@ pub struct Runtime {
     pub settings: Arc<Mutex<SettingsStore>>,
     pub(super) relay: Arc<Relay>,
     codex_start: Arc<tokio::sync::Mutex<()>>,
+    opencode_ready: Arc<tokio::sync::Mutex<Option<(PathBuf, PathBuf)>>>,
     account_reads: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -183,6 +184,7 @@ impl Runtime {
             settings: settings.clone(),
             relay,
             codex_start: Arc::new(tokio::sync::Mutex::new(())),
+            opencode_ready: Arc::default(),
             account_reads,
         })
     }
@@ -615,6 +617,25 @@ impl Runtime {
         Ok((command, api, account_home))
     }
 
+    // Import and ACP both run OpenCode's schema migrations. Serialize the first
+    // successful open of each database/runtime pair, then allow parallel reads.
+    pub(super) async fn opencode_database<T>(
+        &self,
+        location: &Path,
+        executable: PathBuf,
+        task: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let key = (location.join("opencode.db"), executable);
+        let mut ready = self.opencode_ready.lock().await;
+        if ready.as_ref() == Some(&key) && key.0.is_file() {
+            drop(ready);
+            return task.await;
+        }
+        let result = task.await?;
+        *ready = Some(key);
+        Ok(result)
+    }
+
     pub async fn connect_agent(
         &self,
         engine: Harness,
@@ -648,40 +669,49 @@ impl Runtime {
             )?;
             (servers, extensions.stamp)
         };
-        let (channel, _) = Rpc::start(self.host.clone(), command).await?;
-        let ready = async {
-            let client = Agent::initialize(
-                channel.clone(),
-                engine,
-                config.auth_mode.explicit_native()
-                    || settings.api_route(engine, selected).is_some(),
-            )
-            .await?;
-            *client.servers.lock().unwrap() = servers;
-            if engine == Harness::Codex {
-                if let Some(api) = api
-                    .filter(|api| api.base_url.trim_end_matches('/') == "https://api.openai.com/v1")
-                {
-                    channel
-                        .request(
-                            "account/login/start",
-                            json!({"type":"apiKey","apiKey":api.key}),
-                            Duration::from_secs(15),
-                        )
-                        .await?;
+        let executable = command.executable.clone();
+        let connect = async {
+            let (channel, _) = Rpc::start(self.host.clone(), command).await?;
+            let ready = async {
+                let client = Agent::initialize(
+                    channel.clone(),
+                    engine,
+                    config.auth_mode.explicit_native()
+                        || settings.api_route(engine, selected).is_some(),
+                )
+                .await?;
+                *client.servers.lock().unwrap() = servers;
+                if engine == Harness::Codex {
+                    if let Some(api) = api.filter(|api| {
+                        api.base_url.trim_end_matches('/') == "https://api.openai.com/v1"
+                    }) {
+                        channel
+                            .request(
+                                "account/login/start",
+                                json!({"type":"apiKey","apiKey":api.key}),
+                                Duration::from_secs(15),
+                            )
+                            .await?;
+                    }
+                }
+                Ok::<_, anyhow::Error>(client)
+            }
+            .await;
+            match ready {
+                Ok(agent) => Ok((channel, agent)),
+                Err(error) => {
+                    let _ = channel.close().await;
+                    Err(error)
                 }
             }
-            Ok::<_, anyhow::Error>(client)
-        }
-        .await;
-        drop(guard);
-        let agent = match ready {
-            Ok(agent) => agent,
-            Err(error) => {
-                let _ = channel.close().await;
-                return Err(error);
-            }
         };
+        let (channel, agent) = if engine == Harness::Opencode && !probe {
+            self.opencode_database(&location, executable, connect)
+                .await?
+        } else {
+            connect.await?
+        };
+        drop(guard);
         let account = account_home
             .filter(|_| engine == Harness::Codex)
             .map(|home| {
@@ -1016,6 +1046,41 @@ fn command(settings: &SettingsStore, harness: Harness, cwd: &Path) -> Result<Com
         deepseek_control: harness == Harness::Deepseek,
         raw_stdout: false,
     })
+}
+
+#[tokio::test]
+async fn opencode_serializes_migrations_but_not_warm_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let settings = SettingsStore::open(base.to_owned(), base.join("runtimes")).unwrap();
+    let runtime = Runtime::new(Arc::new(Mutex::new(settings))).unwrap();
+    let exe = base.join("opencode.exe");
+    let db = base.join("opencode.db");
+    let gate = tokio::sync::Notify::new();
+    let first = runtime.opencode_database(base, exe.clone(), async {
+        fs::write(&db, [])?;
+        gate.notified().await;
+        Ok(())
+    });
+    let second = runtime.opencode_database(base, exe.clone(), async { Ok(()) });
+    tokio::pin!(first, second);
+    assert!(futures_util::poll!(&mut first).is_pending());
+    assert!(futures_util::poll!(&mut second).is_pending());
+    gate.notify_one();
+    first.await.unwrap();
+    second.await.unwrap();
+
+    let warm = runtime.opencode_database(base, exe.clone(), async {
+        gate.notified().await;
+        Ok(())
+    });
+    tokio::pin!(warm);
+    assert!(futures_util::poll!(&mut warm).is_pending());
+    let import = runtime.opencode_database(base, exe, async { Ok(()) });
+    tokio::pin!(import);
+    assert!(matches!(futures_util::poll!(&mut import), std::task::Poll::Ready(Ok(()))));
+    gate.notify_one();
+    warm.await.unwrap();
 }
 
 #[test]

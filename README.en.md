@@ -6,9 +6,9 @@
 
 EntroTect is a Tauri 2 desktop app that lets you choose the Harness and model independently for each chat. Its built-in context engine, EntroRelay, stores chat history and prepares the context for resuming a chat with another Harness in the workspace.
 
-**0.9.2 Beta 1** supports **Windows x64** with English and Simplified Chinese interfaces.
+**0.9.2 Beta 3** supports **Windows x64** with English and Simplified Chinese interfaces.
 
-[Download the beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.2-beta.1) · [Changelog](CHANGELOG.en.md) · [Report an issue](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
+[Download the beta](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/releases/tag/v0.9.2-beta.3) · [Changelog](CHANGELOG.en.md) · [Report an issue](https://github.com/be4e5dc9-ai/EntroTect-EntroRelay-/issues) · [Apache-2.0](LICENSE)
 
 ![EntroTect 0.9.0 Beta 1 demo workspace with chat activity and file preview](docs/images/workspace-0.9.0-beta.1.en.png)
 

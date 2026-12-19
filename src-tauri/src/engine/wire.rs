@@ -540,7 +540,7 @@ pub(super) fn request(
     let standard_effort = matches!(
         effort,
         "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
-    );
+    ) || (openai && matches!(effort, "max" | "disabled"));
     let max = ["max_output_tokens", "max_completion_tokens", "max_tokens"]
         .iter()
         .find_map(|key| input[*key].as_u64())

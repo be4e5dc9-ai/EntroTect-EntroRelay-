@@ -19,6 +19,21 @@ impl Language {
         }
         value.to_owned()
     }
+    pub fn effort(self, id: &str, fallback: &str) -> String {
+        self.t(match id {
+            "" => "自动",
+            "none" | "off" => "关闭",
+            "minimal" => "最低",
+            "low" => "低",
+            "medium" => "中",
+            "high" => "高",
+            "xhigh" => "极高",
+            "max" => "最高",
+            "ultra" => "Ultra",
+            "persistent" => "持续",
+            _ => fallback,
+        })
+    }
     pub fn format(self, value: &str, args: &[&str]) -> String {
         let mut value = self.t(value);
         for (index, arg) in args.iter().enumerate() {

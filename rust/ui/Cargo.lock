@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "entrotect-core"
-version = "0.9.2-beta.1"
+version = "0.9.2-beta.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "entrotect-ui"
-version = "0.9.2-beta.1"
+version = "0.9.2-beta.3"
 dependencies = [
  "base64",
  "entrotect-core",

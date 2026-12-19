@@ -1360,9 +1360,13 @@ fn Reasoning(ui: Ui) -> impl IntoView {
     let index = move || preview.get().unwrap_or_else(selected);
     let displayed = move || {
         stops.with(|stops| {
-            maybe(&stops[index().min(stops.len() - 1)]["label"])
-                .unwrap_or("auto")
-                .to_owned()
+            let stop = &stops[index().min(stops.len() - 1)];
+            let label = maybe(&stop["label"]).unwrap_or("auto");
+            if ui.harness.get() == "codex" {
+                ui.lang.effort(txt(&stop["id"]), label)
+            } else {
+                label.to_owned()
+            }
         })
     };
     let outside = window_event_listener(leptos::ev::pointerdown, move |event| {
@@ -1412,7 +1416,7 @@ fn Reasoning(ui: Ui) -> impl IntoView {
                     on:click=move |_|open.update(|open|*open=!*open)>
                     <span>{move ||ui.lang.t("思考强度")}</span><strong>{displayed}</strong>{icon("down")}
                 </button>
-                <section class="popover reasoning-popover" aria-label=move ||ui.lang.t("思考强度选项") inert=move ||!open.get()>
+                <section class="popover reasoning-popover" class:extended=move ||stops.with(|v|v.len()>6) aria-label=move ||ui.lang.t("思考强度选项") inert=move ||!open.get()>
                     <div class="reasoning-slider">
                         <header><span>{move ||ui.lang.t("思考强度")}</span><strong>{displayed}</strong></header>
                         <div class="reasoning-track" data-dragging=move ||preview.get().is_some().to_string()
@@ -1425,7 +1429,9 @@ fn Reasoning(ui: Ui) -> impl IntoView {
                                 prop:value=move ||index().to_string()
                                 aria-label=move ||ui.lang.t("思考强度") aria-valuetext=displayed
                                 aria-description=move ||{
-                                    let labels=stops.with(|stops|stops.iter().map(|v|txt(&v["label"])).collect::<Vec<_>>().join("、"));
+                                    let labels=stops.with(|stops|stops.iter().map(|v|if ui.harness.get()=="codex" {
+                                        ui.lang.effort(txt(&v["id"]),txt(&v["label"]))
+                                    }else{txt(&v["label"]).to_owned()}).collect::<Vec<_>>().join(if ui.lang.0.get(){", "}else{"、"}));
                                     ui.lang.format("可选档位 {0}。auto 使用连接设置或 Harness 默认值。",&[&labels])
                                 }
                                 disabled=move ||ui.busy()
@@ -1434,8 +1440,13 @@ fn Reasoning(ui: Ui) -> impl IntoView {
                                 on:pointercancel=move |_|preview.set(None)/>
                         </div>
                         <div class="reasoning-stops">{move ||stops.with(|values|values.iter().enumerate().map(|(i,v)|{
-                            let label=ui.lang.t(match txt(&v["id"]) {""=>"自动","off"=>"关闭","low"=>"低","medium"=>"中","high"=>"高","max"=>"最高",_=>txt(&v["label"])});
-                            view!{<button aria-pressed=move ||aria(index()==i) disabled=move ||ui.busy() on:click=move |_|commit(i)>{label}</button>}
+                            let label=ui.lang.effort(txt(&v["id"]),txt(&v["label"]));
+                            let hint=match (ui.harness.get().as_str(),txt(&v["id"])) {
+                                ("codex","ultra")=>ui.lang.t("自动分派子任务，适合复杂工作"),
+                                ("codex","persistent")=>ui.lang.t("持续推进需要长时间执行的任务"),
+                                _=>label.clone(),
+                            };
+                            view!{<button title=hint aria-pressed=move ||aria(index()==i) disabled=move ||ui.busy() on:click=move |_|commit(i)>{label}</button>}
                         }).collect_view())}</div>
                     </div>
                 </section>

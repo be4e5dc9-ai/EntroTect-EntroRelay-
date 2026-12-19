@@ -1,3 +1,6 @@
+/* Keep drag writes off the inherited style tree, including long transcripts. */
+@property --left-width { syntax: '<length>'; inherits: false; initial-value: 246px; }
+@property --right-width { syntax: '<length>'; inherits: false; initial-value: 306px; }
 @property --left-open {
   syntax: '<number>';
   inherits: false;
@@ -11,6 +14,7 @@
 
 :root {
   --motion-scale: 1;
+  --pane-ease: cubic-bezier(.2, .78, .22, 1);
   --motion-control: calc(105ms * var(--motion-scale));
   --motion-popover: calc(135ms * var(--motion-scale));
   --motion-panel: calc(175ms * var(--motion-scale));
@@ -26,12 +30,16 @@
 }
 :is(.send-button, .rail-button, .icon-button):active:enabled { scale: .96; }
 
-.workspace-layout { transition: --left-open var(--motion-panel) var(--motion-ease), --right-open var(--motion-panel) var(--motion-ease); }
-.workspace-layout[data-resizing] { transition: none; }
+.workspace-layout {
+  transition: --left-open var(--motion-panel) var(--pane-ease), --right-open var(--motion-panel) var(--pane-ease),
+    --left-width var(--motion-popover) var(--pane-ease), --right-width var(--motion-popover) var(--pane-ease);
+}
+.workspace-pane > :is(.sidebar, .project-sidebar) { transition: width var(--motion-popover) var(--pane-ease); }
+.workspace-layout[data-resizing], [data-resizing] .workspace-pane > :is(.sidebar, .project-sidebar) { transition: none; }
 .workspace-pane { transition: visibility 0s; }
 .workspace-pane[inert] { visibility: hidden; transition-delay: var(--motion-panel); }
 .pane-handle::after { transition: opacity var(--motion-control) ease-out; }
-[data-resizing] .pane-handle::after { opacity: 0; transition: none; }
+[data-resizing] .pane-handle::after { transition: none; }
 
 .popover {
   transform-origin: bottom right;

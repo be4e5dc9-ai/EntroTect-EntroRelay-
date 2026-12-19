@@ -433,7 +433,12 @@ impl ContextStore {
         Ok(true)
     }
 
-    pub async fn seed(&self, chat: &Value, target: Harness) -> Result<Value> {
+    pub async fn seed(
+        &self,
+        chat: &Value,
+        target: Harness,
+        live: Option<&Arc<Connection>>,
+    ) -> Result<Value> {
         let file = field(chat, "canonicalPath")?;
         let workspace = field(chat, "workspace")?;
         let workspace_path = Path::new(workspace);
@@ -490,10 +495,14 @@ impl ContextStore {
                         .await?
                     }
                     Harness::Codex => {
-                        let client = self
-                            .runtime
-                            .connect_agent(engine, workspace_path, false, selected)
-                            .await?;
+                        let client = match live {
+                            Some(client) => client.clone(),
+                            None => {
+                                self.runtime
+                                    .connect_agent(engine, workspace_path, false, selected)
+                                    .await?
+                            }
+                        };
                         let model = self.runtime.agent_model(engine, selected);
                         let result = history::codex_seed(
                             &client,
@@ -503,8 +512,10 @@ impl ContextStore {
                             model.as_deref(),
                         )
                         .await;
-                        let closed = client.rpc.close().await;
-                        result.and_then(|value| closed.map(|_| value))?
+                        if live.is_none() {
+                            client.rpc.close().await?;
+                        }
+                        result?
                     }
                     _ => unreachable!(),
                 }
@@ -521,35 +532,54 @@ impl ContextStore {
         Ok(binding)
     }
 
-    pub async fn verify(&self, chat: &Value, harness: Harness) -> Result<()> {
+    pub async fn verify(
+        &self,
+        chat: &Value,
+        harness: Harness,
+        live: Option<&Arc<Connection>>,
+    ) -> Result<()> {
         let binding = self.binding(chat, harness).context("缺少原生会话绑定")?;
         let Some(id) = nonempty(&binding["sessionId"]) else {
             // A deferred seed has no native session to resume yet.
             return Ok(());
         };
         let workspace = field(chat, "workspace")?;
-        let (connection, _) = if harness.agent() {
-            let connection = self
-                .runtime
+        let connection = if let Some(client) = live {
+            client.clone()
+        } else if harness.agent() {
+            self.runtime
                 .connect_agent(harness, Path::new(workspace), false, text(&chat["modelId"]))
-                .await?;
-            let frames = connection.rpc.subscribe();
-            (connection, frames)
+                .await?
         } else {
-            self.runtime.launch(chat, harness, Mode::Turn, None).await?
+            self.runtime
+                .launch(chat, harness, Mode::Turn, None)
+                .await?
+                .0
         };
         let result = async {
             if let Some(agent) = &connection.agent {
                 connection.ensure_account().await?;
                 let model = self.runtime.agent_model(harness, text(&chat["modelId"]));
-                agent.open(workspace, Some(id), model.as_deref()).await?;
+                let opened = agent.open(workspace, Some(id), model.as_deref()).await?;
+                if opened["id"] != id {
+                    bail!("执行器恢复了不同的会话");
+                }
             } else if harness == Harness::Deepseek {
-                self.runtime.initialize_deepseek(chat, &connection).await?;
+                if live.is_some() && connection.session.lock().unwrap().as_deref() == Some(id) {
+                    return Ok(());
+                }
+                if live.is_none() {
+                    self.runtime.initialize_deepseek(chat, &connection).await?;
+                }
                 connection
                     .rpc
                     .request("session/resume", json!({"sessionId":id}), OPEN_TIMEOUT)
                     .await?;
+                *connection.session.lock().unwrap() = Some(id.to_owned());
             } else {
+                if live.is_some() && connection.session.lock().unwrap().as_deref() == Some(id) {
+                    return Ok(());
+                }
                 connection
                     .rpc
                     .request(
@@ -558,10 +588,21 @@ impl ContextStore {
                         OPEN_TIMEOUT,
                     )
                     .await?;
+                if live.is_some() {
+                    connection.rpc.request(
+                        "session/subscribe",
+                        json!({"sessionId":id,"deliveryKind":"desktop-continuous","includeSnapshot":false}),
+                        OPEN_TIMEOUT,
+                    ).await?;
+                    *connection.session.lock().unwrap() = Some(id.to_owned());
+                }
             }
             Ok::<_, anyhow::Error>(())
         }
         .await;
+        if live.is_some() {
+            return result;
+        }
         let closed = connection.rpc.close().await;
         let cleaned = if harness == Harness::Zcode {
             self.cleanup_provider(chat)

@@ -1,3 +1,10 @@
+## 0.9.2-beta.3
+
+- Resize sidebars in real time and enjoy smoother transitions when expanding or collapsing panels.
+- Updated all five bundled harnesses. Compatible Codex models now offer Ultra and Persistent modes.
+- Return to the same conversation faster. In API mode, bundled DeepSeek and ZCode can stay ready for up to 90 seconds after switching away. ZCode is recycled when you leave after four warm returns.
+- OpenCode now records local process counters and the last execution phase after 15 seconds without events to help diagnose stalls.
+
 # Changelog
 
 [简体中文](CHANGELOG.md) · English

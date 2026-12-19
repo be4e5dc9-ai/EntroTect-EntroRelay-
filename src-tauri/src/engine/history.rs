@@ -471,6 +471,101 @@ pub async fn wait_kimi_summary(file: tokio::fs::File) -> Result<()> {
     }
 }
 
+// Kimi 2.5 also persisted an assistant message after each step. A single
+// session may span upgrades, so prefer those records only in their own turns.
+fn kimi_legacy_turns(wire: &str) -> HashSet<usize> {
+    let mut legacy = HashSet::new();
+    if !wire.contains("agent.message.appended") {
+        return legacy;
+    }
+    let mut turn = 0;
+    for line in wire
+        .lines()
+        .filter(|s| s.contains("turn.prompt") || s.contains("agent.message.appended"))
+    {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if nonempty(&row["agentId"]).is_some_and(|agent| agent != "main") {
+            continue;
+        }
+        if row["type"] == "turn.prompt" && row["agentId"] == "main" {
+            turn += 1;
+        } else if row["type"] == "agent.message.appended"
+            && row["message"]["message"]["role"] == "assistant"
+        {
+            legacy.insert(turn);
+        }
+    }
+    legacy
+}
+
+#[derive(Default)]
+struct KimiStep {
+    id: String,
+    parts: Vec<Value>,
+    calls: Vec<Value>,
+    results: HashMap<String, (Value, i64)>,
+}
+
+impl KimiStep {
+    // Only seal complete steps. Never turn partial stream data into a reply.
+    fn accept(&mut self, event: &Value, time: i64) -> Option<Value> {
+        let kind = text(&event["type"]);
+        if kind == "step.begin" {
+            *self = Self {
+                id: nonempty(&event["uuid"])?.into(),
+                ..Self::default()
+            };
+            return None;
+        }
+        let id = nonempty(&event["stepUuid"]).or_else(|| nonempty(&event["uuid"]))?;
+        if id != self.id {
+            return None;
+        }
+        match kind {
+            "content.part" => self.parts.push(event["part"].clone()),
+            "tool.call" => self.calls.push(json!({
+                "id":event["toolCallId"],"name":event["name"],
+                "arguments":event.get("argsRaw").filter(|v|!v.is_null()).unwrap_or(&event["args"])
+            })),
+            "tool.result" => {
+                self.results.insert(
+                    nonempty(&event["toolCallId"])?.into(),
+                    (event["result"].clone(), time),
+                );
+            }
+            "step.end" => {
+                self.id.clear();
+                return Some(
+                    json!({"role":"assistant","content":std::mem::take(&mut self.parts),
+                    "toolCalls":std::mem::take(&mut self.calls)}),
+                );
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn kimi_tool_output(row: &mut Value, result: &Value, time: i64) {
+    let content = result.get("output").unwrap_or(&result["content"]);
+    let parts: Vec<_> = rows(content)
+        .iter()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    row["output"] = if parts.is_empty() {
+        json!(portable_text(content))
+    } else {
+        json!(parts.join("\n"))
+    };
+    row["endedAt"] = json!(time);
+    if result["isError"] == true || result["is_error"] == true {
+        row["status"] = json!("error");
+    }
+}
+
 pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
     let directory = kimi_directory(home, cwd, id)?;
     let raw = optional_file(&directory.join("state.json"))?
@@ -488,6 +583,9 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
     let mut calls = HashMap::new();
     let mut users = HashSet::new();
     let mut active = Vec::new();
+    let legacy = kimi_legacy_turns(&wire);
+    let mut ordinal = 0;
+    let mut step = KimiStep::default();
     for record in wire.lines().filter(|row| !row.trim().is_empty()) {
         let record: Value = serde_json::from_str(record)?;
         if nonempty(&record["agentId"]).is_some_and(|agent| agent != "main") {
@@ -499,6 +597,7 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
         match text(&record["type"]) {
             "context.apply_compaction" | "context.clear" | "context.undo" => {
                 calls.clear();
+                step = KimiStep::default();
                 match text(&record["type"]) {
                     "context.clear" => active.clear(),
                     "context.undo" => {
@@ -513,6 +612,8 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
                 continue;
             }
             "turn.prompt" if record["agentId"] == "main" => {
+                ordinal += 1;
+                step = KimiStep::default();
                 result.busy = true;
                 if let Some(time) = record["time"].as_i64() {
                     at = time;
@@ -551,7 +652,24 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
             }
             _ => {}
         }
+        let time = record["time"].as_i64().unwrap_or(at);
+        let assembled;
         let message = match text(&record["type"]) {
+            "context.append_loop_event" if !legacy.contains(&ordinal) => {
+                let event = &record["event"];
+                if event["type"] == "tool.result" {
+                    if let Some(&index) = calls.get(text(&event["toolCallId"])) {
+                        kimi_tool_output(&mut result.archive[index], &event["result"], time);
+                        active.push(KimiSlot::Hidden);
+                        continue;
+                    }
+                }
+                let Some(message) = step.accept(event, time) else {
+                    continue;
+                };
+                assembled = message;
+                &assembled
+            }
             "agent.message.appended" => &record["message"]["message"],
             "context.append_message" => &record["message"],
             _ => continue,
@@ -570,7 +688,6 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
                 continue;
             }
         }
-        let time = record["time"].as_i64().unwrap_or(at);
         let blocks = rows(&message["content"]);
         let values = blocks
             .iter()
@@ -580,17 +697,8 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
         let value = values.join("\n");
         if message["role"] == "tool" {
             active.push(KimiSlot::Hidden);
-            if let Some(index) = calls.get(text(&message["toolCallId"])).copied() {
-                let row: &mut Value = &mut result.archive[index];
-                row["output"] = if values.is_empty() {
-                    json!(portable_text(&message["content"]))
-                } else {
-                    json!(value)
-                };
-                row["endedAt"] = json!(time);
-                if message["isError"] == true || message["is_error"] == true {
-                    row["status"] = json!("error");
-                }
+            if let Some(&index) = calls.get(text(&message["toolCallId"])) {
+                kimi_tool_output(&mut result.archive[index], message, time);
             }
             continue;
         }
@@ -629,6 +737,14 @@ pub fn kimi_read(home: &Path, cwd: &str, id: &str) -> Result<History> {
             user: message["role"] == "user",
             entries: start..result.archive.len(),
         });
+        if record["type"] == "context.append_loop_event" {
+            for (id, (output, at)) in step.results.drain() {
+                if let Some(&index) = calls.get(&id) {
+                    kimi_tool_output(&mut result.archive[index], &output, at);
+                    active.push(KimiSlot::Hidden);
+                }
+            }
+        }
     }
     let mut version = Sha256::new();
     version.update(raw.as_bytes());
@@ -1093,7 +1209,13 @@ pub async fn opencode_seed(
         .tempdir()?;
     let file = scratch.path().join("session.json");
     native::write_json(&file, &document)?;
-    let output = open_code_cli(cli, &["import", file_path(&file)]).await?;
+    let output = runtime
+        .opencode_database(
+            &location,
+            cli.executable.clone(),
+            open_code_cli(cli, &["import", file_path(&file)]),
+        )
+        .await?;
     if !output.contains(&format!("Imported session: {id}")) {
         bail!("OpenCode 没有确认导入会话");
     }
