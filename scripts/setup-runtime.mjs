@@ -32,7 +32,7 @@ await cp(path.join(nodeStage, 'node-v24.18.0-win-x64', 'node_modules', 'npm'), p
 await execute(sevenZip, ['x', zcode, 'resources/glm/*', 'resources/tools/*', 'resources/config/*', 'resources/THIRD-PARTY-NOTICES.md', `-o${path.join(runtime, 'zcode')}`, '-y']);
 await mkdir(path.join(runtime, 'zcode', 'resources', 'glm', 'provider'), { recursive: true });
 await copyFile(path.join(runtime, 'zcode', 'resources', 'config', 'provider', 'zcode-builtin.json'), path.join(runtime, 'zcode', 'resources', 'glm', 'provider', 'zcode-builtin.json'));
-const zcodeLicense = await download('https://raw.githubusercontent.com/zai-org/ZCode/a9fe401eede6e6e5e01be9048679c206fe6f02d9/LICENSE', 'zcode-LICENSE', 'fa36dc312bc4946b1c22dba3c726ad8d3052b353f81424e7b997dbb3d9b40a49');
+const zcodeLicense = await download('https://raw.githubusercontent.com/zai-org/ZCode/a9fe401eede6e6e5e01be9048679c206fe6f02d9/LICENSE', 'zcode-LICENSE', '606c36baf38b973227273df12a74930e4b4137280eea835c5cd623aa4553c13b');
 await copyFile(zcodeLicense, path.join(runtime, 'zcode', 'LICENSE'));
 await mkdir(path.join(runtime, 'dsh'), { recursive: true });
 const npmPath = process.env.npm_execpath?.includes('npm-cli') ? process.env.npm_execpath : path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
